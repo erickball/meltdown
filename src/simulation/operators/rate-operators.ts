@@ -3678,7 +3678,7 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     // Static driving pressure (pump contribution at zero flow)
     // With the pump's other lines held at their flow Qo the head falls as
     // a_pump*(Q + Qo)²: a constant, a linear and a quadratic part in Q.
-    const dP_static = dP_pressure + dP_gravity + dP_shutoff - (l_pump + a_pump * otherLines) * otherLines;
+    let dP_static = dP_pressure + dP_gravity + dP_shutoff - (l_pump + a_pump * otherLines) * otherLines;
 
     // Steady-state momentum: dP_static - a_pump*Q² = a_lin*Q + a_fric*Q²,
     // the resistance law from the SHARED hydraulics rather than a third copy
@@ -3687,6 +3687,10 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     // linear as well as quadratic, so the root is the full quadratic one:
     //   Q = (-a_lin + sqrt(a_lin² + 4*(a_fric + a_pump)*dP)) / (2*(a_fric + a_pump))
     // which reduces to sqrt(dP/(a_fric + a_pump)) at a_lin = 0.
+    // A jet pump's throat: what the other stream does to this line, and what
+    // this one's own flow adds to that, as the square it is
+    const a_jet = conn.massFlowRate !== 0 ? Math.abs(h.dP_jet - h.jetHead) / (conn.massFlowRate * conn.massFlowRate) : 0;
+    dP_static += h.jetHead;
 
     const quadRoot = (dP: number, aQuad: number, aLin: number): number => {
       if (!(aQuad > 0)) return aLin > 0 ? dP / aLin : 0;
@@ -3694,12 +3698,12 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     };
 
     if (dP_static >= 0) {
-      return quadRoot(dP_static, h.frictionQuadForward + a_pump,
+      return quadRoot(dP_static, h.frictionQuadForward + a_pump + a_jet,
         h.frictionLinForward + l_pump + 2 * a_pump * otherLines);
     }
     // Reverse flow: pump curve doesn't assist (reverse sees shutoff head, already
     // counted in dP_static), only friction resists
-    return -quadRoot(-dP_static, h.frictionQuadReverse, h.frictionLinReverse + l_pump);
+    return -quadRoot(-dP_static, h.frictionQuadReverse + a_jet, h.frictionLinReverse + l_pump);
   }
 }
 
@@ -4611,7 +4615,7 @@ export function bookCladdingReaction(
  * into containment, to the environment (tracked in state.environmentalRelease
  * when they cross a boundary node). The aerosol is booked with the count of
  * particles it arrives as (AeroN, at the source size in aerosol.ts); what it
- * does once it is airborne - settle, clump - is AerosolRateOperator's.
+ * does once it is airborne - settle, clump - is AerosolSizeOperator's.
  *
  * TRISO fuel (fissionProducts.trisoDefectFraction set) adds a barrier in
  * front of this: only failed or as-manufactured-defective particles expose

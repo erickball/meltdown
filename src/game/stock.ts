@@ -167,6 +167,7 @@ const PALETTE_TO_STORED: Record<string, ComponentType> = {
   'reactor-vessel': 'reactorVessel',
   'cross-vessel': 'crossVessel',
   'separator': 'separator',
+  'jet-pump': 'jetPump',
   'building': 'building',
   'pool': 'pool',
   'ice-condenser': 'iceCondenser',
@@ -187,6 +188,7 @@ const PALETTE_TO_STORED: Record<string, ComponentType> = {
   'generator': 'tank',         // legacy: drawn differently, stored as a tank
   'scram-controller': 'controller',
   'pid-controller': 'controller',
+  'trip-logic': 'controller',
   'bus': 'bus',
   'transformer': 'transformer',
   'breaker': 'breaker',
@@ -271,6 +273,7 @@ export function typeDisplayName(type: ComponentType, plural = false): string {
     'building': ['building', 'buildings'],
     'crossVessel': ['cross-vessel', 'cross-vessels'],
     'separator': ['steam separator', 'steam separators'],
+    'jetPump': ['jet pump bank', 'jet pump banks'],
     'pool': ['pool', 'pools'],
     'iceCondenser': ['ice condenser', 'ice condensers'],
     'recombiner': ['hydrogen recombiner', 'hydrogen recombiners'],

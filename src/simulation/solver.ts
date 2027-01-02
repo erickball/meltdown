@@ -1214,6 +1214,9 @@ export function cloneSimulationState(state: SimulationState): SimulationState {
     });
   }
 
+  // (their conditions and actions are the design, which nothing changes)
+  const trips = state.components.trips && new Map([...state.components.trips].map(([k, t]) => [k, { ...t }]));
+
   // Clone burst states if present
   let burstStates: Map<string, typeof state.burstStates extends Map<string, infer V> | undefined ? V : never> | undefined;
   if (state.burstStates) {
@@ -1237,7 +1240,7 @@ export function cloneSimulationState(state: SimulationState): SimulationState {
         ? [...state.neutronics.decayHeatPools]
         : undefined,
     },
-    components: { pumps, valves, checkValves, controllers },
+    components: { pumps, valves, checkValves, controllers, ...(trips ? { trips } : {}) },
     // Clone energy diagnostics if present
     energyDiagnostics: state.energyDiagnostics ? {
       ...state.energyDiagnostics,

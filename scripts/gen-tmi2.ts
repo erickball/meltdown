@@ -398,6 +398,20 @@ controller('ctl-pzrs-1', 'Pzr Pressure (Spray)', {
   actuator: { kind: 'valve-position', targetId: 'val-spray-1', min: 0, max: 1, rateLimit: 0.1 },
 });
 
+// What starts and stops by itself. (Injection is bypassed once it has started, as it has to be
+// before it can be throttled: the operators did, and a second fall in pressure does not bring it back.)
+const psig = (p: number): number => Math.round((p + 14.7) * 6894.76);
+const hotLegs = { op: 'max', inputs: [1, 2].map(n => ({ kind: 'node-pressure', targetId: `pipe-riser-${n}` })) };
+/** Their flow, as unloaded they take most of a minute to run down. */
+const feedPumps = { op: 'max', inputs: [1, 2].map(n => ({ kind: 'connection-flow', targetId: `flow-cond-pump-1-fw-pump-${n}` })) };
+const tripLogic = (id: string, label: string, condition: object, actions: ScenarioAction[]): void =>
+  cabinet(id, label, { controllerType: 'trip', trip: { conditions: [condition], actions } });
+tripLogic('ctl-trip-1', 'Turbine Trip (Feed Pumps)', { sensor: feedPumps, below: 50 }, [{ kind: 'valve', id: 'val-tsv-1', position: 0 }]);
+tripLogic('ctl-trip-2', 'Reactor Trip (2355 psig)', { sensor: hotLegs, above: psig(2355) }, [{ kind: 'scram', reason: 'high reactor coolant pressure' }]);
+tripLogic('ctl-start-1', 'EFW Pump Start (Feed Pumps)', { sensor: feedPumps, below: 50 }, [{ kind: 'pump', id: 'efw-pump-1', running: true, speed: 1 }]);
+tripLogic('ctl-start-2', 'Injection Start (1640 psig)', { sensor: hotLegs, below: psig(1640) },
+  [{ kind: 'pump', id: 'hpi-pump-1', running: true, speed: 1 }, { kind: 'valve', id: 'val-hpi-1', position: 1 }]);
+
 // --------------------------------------------------------------------- accident
 /** Seconds of quiet running before the accident (04:00:37). */
 const T0 = 60;
@@ -415,12 +429,9 @@ const EFW_FILL = 0.1;
  *  equilibrium model (71 t, and this one passes 72), and gets letdown ahead by 91 to 141 gal/min;
  *  LETDOWN_BORE and this give about 110. A valve open less than 1% counts as shut. */
 const MAKEUP_EARLY = 0.0179, MAKEUP_110 = 0.0774, MAKEUP_70 = 0.0494;
-at(0, '04:00:37 - feedwater pumps trip, and the turbine with them',
-  pumpOff('cond-pump-1'), pumpOff('fw-pump-1'), pumpOff('fw-pump-2'), manual('ctl-fw-1', 0), manual('ctl-fw-2', 0), setValve('val-tsv-1', 0));
-at(8, 'Reactor trips on high pressure', { kind: 'scram', reason: 'high reactor coolant pressure' });
-at(14, 'Emergency feed pumps are running, against block valves left shut', { kind: 'pump', id: 'efw-pump-1', running: true, speed: 1 });
-at(2 * MIN + 1, 'High pressure injection starts by itself on low pressure', { kind: 'pump', id: 'hpi-pump-1', running: true, speed: 1 }, setValve('val-hpi-1', 1));
-at(4 * MIN + 38, 'Pressurizer level is rising fast: operators throttle injection, fearing a full pressurizer', setValve('val-hpi-1', MAKEUP_EARLY));
+at(0, '04:00:37 - feedwater pumps trip',
+  pumpOff('cond-pump-1'), pumpOff('fw-pump-1'), pumpOff('fw-pump-2'), manual('ctl-fw-1', 0), manual('ctl-fw-2', 0));
+at(4 * MIN + 38, 'Pressurizer level is rising fast: operators throttle injection, fearing a full pressurizer', { kind: 'controller', id: 'ctl-start-2', mode: 'manual' }, setValve('val-hpi-1', MAKEUP_EARLY));
 at(4 * MIN + 58, 'And open letdown wide, to bring the level down', setValve('val-letdown-1', 1));
 at(8 * MIN + 18, 'An operator finds the emergency feed block valves shut, and opens them', setValve('val-efwb-1', 1), setValve('val-efwb-2', 1));
 at(73 * MIN + 29, 'Loop B coolant pumps are shaking badly: stopped', pumpOff('pump-3'), pumpOff('pump-4'));

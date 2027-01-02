@@ -4,6 +4,8 @@
 
 import { connectionFlowArea } from './construction/unstated-connection';
 import { traceDemand } from './simulation/trace-heating';
+import { describeTripCondition, tripReading, tripStatus, type TripLogicConfig } from './simulation/trip-logic';
+import { describeScenarioAction } from './simulation/scenario-describe';
 import { leakArea } from './simulation/building-leakage';
 import { aerosolMass, countMedianDiameter, PARTICLES_PER_MOL } from './simulation/aerosol';
 import { exchangeLegs } from './simulation/operators/exchange-flow';
@@ -1765,9 +1767,14 @@ export function updateComponentDetail(
           if (pid.invert) {
             html += `<div class="detail-row"><span class="detail-label">Action:</span><span class="detail-value">Reverse-acting</span></div>`;
           }
+          html += controllerModeControls(component.id as string, simState);
         } else {
           html += `<div class="detail-row"><span class="detail-label">Config:</span><span class="detail-value" style="color: #f77;">Missing</span></div>`;
         }
+        break;
+      }
+      if (controllerType === 'trip') {
+        html += tripLogicPanel(component.id as string, component.trip as TripLogicConfig, plantState, simState);
         break;
       }
       const connectedCoreId = component.connectedCoreId as string | undefined;
@@ -2582,7 +2589,8 @@ export function updateComponentDetail(
 
   // ========== NO SIMULATION LINKAGE ==========
   if (!simNodeId && !simPumpId && !simValveId && heatConnections.length === 0 &&
-      !simState.electrical?.elements[componentId] && !recombinerReading(simState, componentId)) {
+      !simState.electrical?.elements[componentId] && !recombinerReading(simState, componentId) &&
+      !simState.components.controllers?.has(componentId) && !simState.components.trips?.has(componentId)) {
     html += '<div class="detail-section">';
     html += '<div style="font-size: 10px; color: #888; font-style: italic;">No simulation linkage</div>';
     html += '</div>';
@@ -2643,6 +2651,17 @@ export function updateComponentDetail(
   }
 
   bindScriptedBreakSection(componentId, simState);
+
+  // Controllers and trip logic
+  content.querySelectorAll<HTMLElement>('[data-controller-order]').forEach(el => {
+    const order = el.dataset.controllerOrder as ControllerOrder['what'];
+    if (el instanceof HTMLInputElement) {
+      el.addEventListener('change', () => {
+        controllerOrderCallback?.(componentId, { what: order, output: parseInt(el.value, 10) / 100 });
+        el.blur();
+      });
+    } else el.addEventListener('click', () => controllerOrderCallback?.(componentId, { what: order }));
+  });
 
   if (moveBtn) {
     moveBtn.addEventListener('click', () => {
@@ -2910,6 +2929,64 @@ function bindScriptedBreakSection(componentId: string, simState: SimulationState
 // Callbacks for edit/delete actions
 let componentEditCallback: ((componentId: string) => void) | null = null;
 let pumpControlCallback: ((componentId: string, order: { running?: boolean; speed?: number }) => void) | null = null;
+
+/** What the panel asks of a controller: `output` is the share of its range it is held at in manual. */
+export interface ControllerOrder { what: 'auto' | 'manual' | 'output' | 'actuate'; output?: number }
+let controllerOrderCallback: ((componentId: string, order: ControllerOrder) => void) | null = null;
+export function setControllerOrderCallback(callback: (componentId: string, order: ControllerOrder) => void): void {
+  controllerOrderCallback = callback;
+}
+
+const orderButton = (order: ControllerOrder['what'], text: string, title: string, color: string): string =>
+  `<button data-controller-order="${order}" title="${title}" style="background: ${color}; color: #fff; border: none; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: bold;">${text}</button>`;
+
+/** Hand or automatic, and where the hand holds it. The rods have their own controls. */
+function controllerModeControls(id: string, sim: SimulationState): string {
+  const ctl = sim.components.controllers?.get(id);
+  if (!ctl || ctl.actuator.kind === 'control-rods') return '';
+  const manual = ctl.mode === 'manual', lo = ctl.actuator.min ?? 0, hi = ctl.actuator.max ?? 1;
+  const pct = Math.round(100 * ((ctl.manualOutput ?? ctl.lastOutput) - lo) / (hi - lo || 1));
+  return `<div class="detail-row" style="gap: 8px; align-items: center;">` +
+    (manual ? orderButton('auto', 'TO AUTO', 'Let the controller take over from where the output is now', '#264') +
+      `<label style="flex: 1; display: flex; gap: 6px; align-items: center; font-size: 11px;" title="What the controller holds its actuator at, as a share of its range">Output ` +
+      `<input type="range" data-controller-order="output" min="0" max="100" value="${pct}" style="flex: 1;">${pct}%</label>`
+      : orderButton('manual', 'TO MANUAL', 'Take it by hand: the output stays where it is until you move it', '#744')) + '</div>';
+}
+
+/** Trip logic: how it stands, each condition as it reads now, and what it does. */
+function tripLogicPanel(id: string, design: TripLogicConfig, plant: Parameters<typeof updateComponentDetail>[1], sim: SimulationState): string {
+  const t = sim.components.trips?.get(id), logic = t ?? design;
+  const label = (i: string): string => (plant.components.get(i) as { label?: string } | undefined)?.label || sim.flowNodes?.get(i)?.label || i;
+  const color = { good: '#7f7', warn: '#fa4', bad: '#f77' };
+  const row = (name: string, title: string, value: string, c = '#ccc'): string =>
+    `<div class="detail-row" title="${title}"><span class="detail-label" style="white-space: normal;">${name}</span><span class="detail-value" style="color: ${c}; white-space: normal;">${value}</span></div>`;
+  let html = row('Type:', 'Starts safety systems by itself when its conditions are met', 'Trip Logic');
+  if (t) {
+    const s = tripStatus(t);
+    html += row('Status:', 'Armed: watching. Tripped: it has acted, and its condition still stands. Inhibited: it watches and does nothing.', s.text, color[s.tone]);
+    if (t.lastTrip) html += row('Last trip:', 'When it last acted, and why', `${t.lastTrip.time.toFixed(1)} s: ${t.lastTrip.cause}`);
+  }
+  if (logic.delay) html += row('Delay:', 'How long its conditions must hold without a break', `${logic.delay} s`);
+  for (const permissive of [false, true]) {
+    const which = logic.conditions.filter(c => !!c.permissive === permissive);
+    if (!which.length) continue;
+    html += `<div class="detail-section"><div class="detail-section-title">${permissive ? 'Only while all of' : 'Trips on any of'}</div>`;
+    for (const c of which) {
+      const r = t ? tripReading(sim, c, id) : undefined;
+      html += row(describeTripCondition(c, label), 'The condition, and what is measured now: lit when it is met', r?.text ?? '', r?.met ? '#fa4' : '#8a8');
+    }
+    html += '</div>';
+  }
+  html += '<div class="detail-section"><div class="detail-section-title">Then</div>' +
+    logic.actions.map(a => `<div class="detail-row"><span class="detail-value" style="text-align: left;">${a.kind === 'scram' ? 'Scram the reactor' : describeScenarioAction(a, label)}</span></div>`).join('') + '</div>';
+  if (t) {
+    html += `<div class="detail-row" style="gap: 8px;">` +
+      orderButton('actuate', 'ACTUATE', 'Do all of it now, by hand, whatever the conditions', '#744') +
+      (t.mode === 'auto' ? orderButton('manual', 'INHIBIT', 'Keep it from acting by itself until you arm it again. What it has already started carries on.', '#553')
+        : orderButton('auto', 'ARM', 'Let it act by itself again', '#264')) + '</div>';
+  }
+  return html;
+}
 
 // Electrical panel buttons -> the app (applied to the running plant as an input)
 let electricalCommandCallback: ((componentId: string, cmd: ElectricalCommand) => void) | null = null;

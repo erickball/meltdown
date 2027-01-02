@@ -31,20 +31,20 @@
      }
     ],
     "fluid": {
-     "temperature": 324.28466428993215,
-     "pressure": 109527.24904392273,
+     "temperature": 324.283905057819,
+     "pressure": 109526.99254124664,
      "phase": "vapor",
      "quality": 1,
      "flowRate": 0,
      "ncg": {
-      "N2": 1848671.8632415598,
-      "O2": 497719.3477957756,
+      "N2": 1848671.8633195169,
+      "O2": 497719.347816764,
       "H2": 0,
       "He": 0,
       "CO": 0,
       "CO2": 0,
       "Xe": 0,
-      "Ar": 21330.829191260094,
+      "Ar": 21330.82919215949,
       "I": 0,
       "Cs": 0,
       "Te": 0,
@@ -59,12 +59,12 @@
      },
      "volume": 59118.239227840444,
      "gasVolume": 59118.239227840444,
-     "steamPressure": 1540.694274376845
+     "steamPressure": 1540.6905908824992
     },
     "initialNcg": {
-     "N2": 0.843138265467932,
-     "O2": 0.22699876377981462,
-     "Ar": 0.009728518447712074
+     "N2": 0.843136291504351,
+     "O2": 0.22699823232808128,
+     "Ar": 0.009728495671209167
     },
     "nqa1": true,
     "wallThickness": 0.98,
@@ -146,14 +146,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "containedBy": "bui-1",
     "nqa1": true,
@@ -179,11 +179,11 @@
     "topGap": 1,
     "fuelRodCount": 8,
     "actualFuelRodCount": 36816,
-    "fuelTemperature": 817.2952383038996,
+    "fuelTemperature": 817.2952768972684,
     "activeFuelHeight": 3.66,
     "coreBottomElevation": 1.1,
     "controlRodCount": 4,
-    "controlRodPosition": 0.6317475806898675,
+    "controlRodPosition": 0.6317506481309338,
     "initializeCritical": true,
     "excessReactivity": 0.03,
     "controlRodWorth": 0.09,
@@ -219,20 +219,20 @@
      }
     ],
     "fluid": {
-     "temperature": 590.1495541847376,
-     "pressure": 15006204.623609677,
+     "temperature": 590.1510496810577,
+     "pressure": 15006197.368865978,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 0.29030672313659883,
      "gasVolume": 0,
-     "steamPressure": 15006204.623609677
+     "steamPressure": 15006197.368865978
     },
     "nqa1": true,
     "containedBy": "rv-1",
     "simNodeId": "cb-1",
     "initialNcg": {
-     "H2": 0.02382184491345994
+     "H2": 0.02381046815623547
     }
    }
   ],
@@ -250,7 +250,7 @@
     "elevation": 3.5,
     "width": 3.3,
     "height": 17.4,
-    "fillLevel": 0.5964261383187336,
+    "fillLevel": 0.5963956398030156,
     "pressureRating": 76,
     "ports": [
      {
@@ -287,15 +287,15 @@
      }
     ],
     "fluid": {
-     "temperature": 543.8289082086474,
-     "pressure": 5561710.343386031,
+     "temperature": 543.8291222494603,
+     "pressure": 5561728.882720686,
      "phase": "two-phase",
-     "quality": 0.02445647204092132,
+     "quality": 0.024459592089767918,
      "flowRate": 0,
-     "separation": 0.024764730403065288,
+     "separation": 0.024768137204342462,
      "volume": 28.298856390012617,
-     "gasVolume": 11.420678754480974,
-     "steamPressure": 5561710.343386031
+     "gasVolume": 11.421541827597387,
+     "steamPressure": 5561728.882720686
     },
     "containedBy": "bui-1",
     "nqa1": true,
@@ -361,37 +361,37 @@
      }
     ],
     "primaryFluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "secondaryFluid": {
-     "temperature": 544.7610898249964,
-     "pressure": 5643052.859549839,
+     "temperature": 544.7612547308571,
+     "pressure": 5643067.359666372,
      "phase": "two-phase",
-     "quality": 0.30421763624595766,
+     "quality": 0.30423321606047316,
      "flowRate": 0
     },
     "nqa1": true,
     "containedBy": "sg-1",
     "simNodeId": "hx-1-tube",
     "tubeFluid": {
-     "temperature": 560.9226935396795,
-     "pressure": 14705989.457113523,
+     "temperature": 560.9233510306216,
+     "pressure": 14705984.341014393,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0
     },
     "shellFluid": {
-     "temperature": 544.7610898249964,
-     "pressure": 5643052.859549839,
+     "temperature": 544.7612547308571,
+     "pressure": 5643067.359666372,
      "phase": "two-phase",
-     "quality": 0.30421763624595766,
+     "quality": 0.30423321606047316,
      "flowRate": 0
     }
    }
@@ -415,7 +415,7 @@
     "lossCoefficient": 3,
     "skimmerFraction": 0.3,
     "width": 2.7900000000000005,
-    "fillLevel": 0.04257254613968197,
+    "fillLevel": 0.042569770411481564,
     "pressureRating": 20,
     "ports": [
      {
@@ -444,15 +444,15 @@
      }
     ],
     "fluid": {
-     "temperature": 544.5037769194314,
-     "pressure": 5620427.422836504,
+     "temperature": 544.5039515771781,
+     "pressure": 5620442.780433067,
      "phase": "two-phase",
-     "quality": 0.45768465748203635,
+     "quality": 0.45770237619374915,
      "flowRate": 0,
-     "separation": 0.7189917419366985,
+     "separation": 0.7189940890691929,
      "volume": 3.928365263773187,
-     "gasVolume": 3.7611247523276794,
-     "steamPressure": 5620427.422836504
+     "gasVolume": 3.7611356564019234,
+     "steamPressure": 5620442.780433067
     },
     "nqa1": true,
     "containedBy": "sg-1",
@@ -499,14 +499,14 @@
      }
     ],
     "fluid": {
-     "temperature": 590.1495541847376,
-     "pressure": 15006204.623609677,
+     "temperature": 590.1510496810577,
+     "pressure": 15006197.368865978,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 0.29030672313659883,
      "gasVolume": 0,
-     "steamPressure": 15006204.623609677
+     "steamPressure": 15006197.368865978
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -553,14 +553,14 @@
      }
     ],
     "fluid": {
-     "temperature": 590.1495541847376,
-     "pressure": 15006204.623609677,
+     "temperature": 590.1510496810577,
+     "pressure": 15006197.368865978,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 0.29030672313659883,
      "gasVolume": 0,
-     "steamPressure": 15006204.623609677
+     "steamPressure": 15006197.368865978
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -611,14 +611,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "containedBy": "bui-1",
     "nqa1": true,
@@ -667,14 +667,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "containedBy": "bui-1",
     "nqa1": true,
@@ -721,14 +721,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -775,14 +775,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -831,14 +831,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "containedBy": "bui-1",
     "nqa1": true,
@@ -885,14 +885,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -939,14 +939,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -968,7 +968,7 @@
     "elevation": 3.5,
     "width": 3.3,
     "height": 17.4,
-    "fillLevel": 0.596728750169284,
+    "fillLevel": 0.5967029172040128,
     "pressureRating": 76,
     "ports": [
      {
@@ -1005,15 +1005,15 @@
      }
     ],
     "fluid": {
-     "temperature": 543.9191937602166,
-     "pressure": 5569530.506429638,
+     "temperature": 543.919407229714,
+     "pressure": 5569548.996279297,
      "phase": "two-phase",
-     "quality": 0.024467369338395134,
+     "quality": 0.024470028541295916,
      "flowRate": 0,
-     "separation": 0.024718522619165934,
+     "separation": 0.024721405672576437,
      "volume": 28.298856390012617,
-     "gasVolume": 11.412115185180333,
-     "steamPressure": 5569530.506429638
+     "gasVolume": 11.41284622855467,
+     "steamPressure": 5569548.996279297
     },
     "containedBy": "bui-1",
     "nqa1": true,
@@ -1079,37 +1079,37 @@
      }
     ],
     "primaryFluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "secondaryFluid": {
-     "temperature": 544.8497310895411,
-     "pressure": 5650847.055945641,
+     "temperature": 544.8499026302213,
+     "pressure": 5650862.139459603,
      "phase": "two-phase",
-     "quality": 0.3035317675367265,
+     "quality": 0.303545483956538,
      "flowRate": 0
     },
     "nqa1": true,
     "containedBy": "sg-2",
     "simNodeId": "hx-2-tube",
     "tubeFluid": {
-     "temperature": 560.9551569174273,
-     "pressure": 14706009.5141466,
+     "temperature": 560.955764738103,
+     "pressure": 14706004.31134415,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0
     },
     "shellFluid": {
-     "temperature": 544.8497310895411,
-     "pressure": 5650847.055945641,
+     "temperature": 544.8499026302213,
+     "pressure": 5650862.139459603,
      "phase": "two-phase",
-     "quality": 0.3035317675367265,
+     "quality": 0.303545483956538,
      "flowRate": 0
     }
    }
@@ -1133,7 +1133,7 @@
     "lossCoefficient": 3,
     "skimmerFraction": 0.3,
     "width": 2.7900000000000005,
-    "fillLevel": 0.042717348144735066,
+    "fillLevel": 0.0427149265898197,
     "pressureRating": 20,
     "ports": [
      {
@@ -1162,15 +1162,15 @@
      }
     ],
     "fluid": {
-     "temperature": 544.5926159774394,
-     "pressure": 5628239.011144599,
+     "temperature": 544.592795692977,
+     "pressure": 5628254.8134710025,
      "phase": "two-phase",
-     "quality": 0.4572193103509917,
+     "quality": 0.4572348466200207,
      "flowRate": 0,
-     "separation": 0.7187883896019484,
+     "separation": 0.7187902884971747,
      "volume": 3.928365263773187,
-     "gasVolume": 3.7605559171609038,
-     "steamPressure": 5628239.011144599
+     "gasVolume": 3.7605654299131177,
+     "steamPressure": 5628254.8134710025
     },
     "nqa1": true,
     "containedBy": "sg-2",
@@ -1217,14 +1217,14 @@
      }
     ],
     "fluid": {
-     "temperature": 590.1495541847376,
-     "pressure": 15006204.623609677,
+     "temperature": 590.1510496810577,
+     "pressure": 15006197.368865978,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 0.29030672313659883,
      "gasVolume": 0,
-     "steamPressure": 15006204.623609677
+     "steamPressure": 15006197.368865978
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -1271,14 +1271,14 @@
      }
     ],
     "fluid": {
-     "temperature": 590.1495541847376,
-     "pressure": 15006204.623609677,
+     "temperature": 590.1510496810577,
+     "pressure": 15006197.368865978,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 0.29030672313659883,
      "gasVolume": 0,
-     "steamPressure": 15006204.623609677
+     "steamPressure": 15006197.368865978
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -1329,14 +1329,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "containedBy": "bui-1",
     "nqa1": true,
@@ -1385,14 +1385,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "containedBy": "bui-1",
     "nqa1": true,
@@ -1439,14 +1439,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -1493,14 +1493,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -1549,14 +1549,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "containedBy": "bui-1",
     "nqa1": true,
@@ -1603,14 +1603,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -1657,14 +1657,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -1687,7 +1687,7 @@
     "width": 2.13,
     "height": 11.9,
     "wallThickness": 0.157,
-    "fillLevel": 0.4325023338962481,
+    "fillLevel": 0.432519627084895,
     "twoRegions": true,
     "pressureRating": 172,
     "heaterCapacity": 1638000,
@@ -1726,20 +1726,20 @@
      }
     ],
     "fluid": {
-     "temperature": 615.0969387482521,
-     "pressure": 14960615.937096255,
+     "temperature": 615.0968917232758,
+     "pressure": 14960607.133131176,
      "phase": "two-phase",
-     "quality": 0.17297022218629893,
+     "quality": 0.17295997392227583,
      "flowRate": 0,
-     "separation": 0.9744920705822514,
+     "separation": 0.9744264048035787,
      "volume": 42.836467837462806,
-     "gasVolume": 24.309595521887733,
-     "steamPressure": 14960615.937096255
+     "gasVolume": 24.30885474276847,
+     "steamPressure": 14960607.133131176
     },
     "containedBy": "bui-1",
     "nqa1": true,
     "simNodeId": "pzr-1",
-    "initialHeaterPower": 702524.9788395948
+    "initialHeaterPower": 704603.7350671707
    }
   ],
   [
@@ -1781,14 +1781,14 @@
      }
     ],
     "fluid": {
-     "temperature": 590.1495541847376,
-     "pressure": 15006204.623609677,
+     "temperature": 590.1510496810577,
+     "pressure": 15006197.368865978,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 0.29030672313659883,
      "gasVolume": 0,
-     "steamPressure": 15006204.623609677
+     "steamPressure": 15006197.368865978
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -1835,14 +1835,14 @@
      }
     ],
     "fluid": {
-     "temperature": 614.6792320491683,
-     "pressure": 15003074.93032436,
+     "temperature": 614.6742934010153,
+     "pressure": 15003067.388066703,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 0.29030672313659883,
      "gasVolume": 0,
-     "steamPressure": 15003074.93032436
+     "steamPressure": 15003067.388066703
     },
     "pressureRating": 172,
     "containedBy": "bui-1",
@@ -1884,14 +1884,14 @@
      }
     ],
     "fluid": {
-     "temperature": 590.1495541847376,
-     "pressure": 15006204.623609677,
+     "temperature": 590.1510496810577,
+     "pressure": 15006197.368865978,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 0.29030672313659883,
      "gasVolume": 0,
-     "steamPressure": 15006204.623609677
+     "steamPressure": 15006197.368865978
     },
     "nqa1": true,
     "crackingPressure": 900,
@@ -1935,14 +1935,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "nqa1": true,
     "pressureRating": 172,
@@ -2114,7 +2114,7 @@
     "elevation": 0,
     "width": 2.7,
     "height": 4.55,
-    "fillLevel": 0.8300014297295847,
+    "fillLevel": 0.8300014295810721,
     "pressureRating": 16,
     "ports": [
      {
@@ -2143,12 +2143,12 @@
      }
     ],
     "fluid": {
-     "temperature": 304.9339515099229,
-     "pressure": 4701.439254391982,
+     "temperature": 304.9339509450452,
+     "pressure": 4701.439104890116,
      "phase": "two-phase",
-     "quality": 0.000006890430253066649,
+     "quality": 0.0000068904300494962454,
      "flowRate": 0,
-     "separation": 0.9999993787184905,
+     "separation": 0.999999378763333,
      "ncg": {
       "N2": 195.5226819138591,
       "O2": 0,
@@ -2171,11 +2171,11 @@
       "HCl": 0
      },
      "volume": 26.502403196090846,
-     "gasVolume": 4.506432757202527,
-     "steamPressure": 4701.439254391982
+     "gasVolume": 4.506432761136924,
+     "steamPressure": 4701.439104890116
     },
     "initialNcg": {
-     "N2": 1.1000288629711714
+     "N2": 1.1000288599730188
     },
     "containedBy": "bui-1",
     "nqa1": true,
@@ -2302,7 +2302,7 @@
     "width": 11,
     "height": 17,
     "wallThickness": 0.02,
-    "fillLevel": 0.9499998529255566,
+    "fillLevel": 0.9499998529255385,
     "pressureRating": 2,
     "ports": [
      {
@@ -2315,15 +2315,15 @@
      }
     ],
     "fluid": {
-     "temperature": 300.30187219450465,
-     "pressure": 3599.9104333686264,
+     "temperature": 300.3018721944151,
+     "pressure": 3599.910433349796,
      "phase": "two-phase",
-     "quality": 0.0000013742967343614128,
+     "quality": 0.000001374296734358159,
      "flowRate": 0,
      "separation": 0.9999999999999999,
      "ncg": {
-      "N2": 2525.568828037747,
-      "O2": 679.9608383178555,
+      "N2": 2525.5688280377453,
+      "O2": 679.9608383178552,
       "H2": 0,
       "He": 0,
       "CO": 0,
@@ -2343,12 +2343,12 @@
       "HCl": 0
      },
      "volume": 1615.5640221085512,
-     "gasVolume": 80.84600891194677,
-     "steamPressure": 3599.9104333686264
+     "gasVolume": 80.84600891197607,
+     "steamPressure": 3599.910433349796
     },
     "initialNcg": {
-     "N2": 0.77999660345448,
-     "O2": 0.2099990855454371
+     "N2": 0.7799966034539642,
+     "O2": 0.20999908554529823
     },
     "nqa1": true,
     "simNodeId": "bwst-1",
@@ -2393,14 +2393,14 @@
      }
     ],
     "fluid": {
-     "temperature": 300.0010992976544,
-     "pressure": 205342.10500607785,
+     "temperature": 300.0010995103336,
+     "pressure": 205342.12764733855,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "ncg": {
-      "N2": 1.7793274400227183e-10,
-      "O2": 4.790496953907323e-11,
+      "N2": 1.7767550237258226e-10,
+      "O2": 4.783571217723371e-11,
       "H2": 0,
       "He": 0,
       "CO": 0,
@@ -2420,15 +2420,15 @@
       "HCl": 0
      },
      "volume": 1.2984,
-     "gasVolume": 2.790950031643384e-12,
-     "steamPressure": 3536.079795526515
+     "gasVolume": 2.786915089980501e-12,
+     "steamPressure": 3536.0798397386097
     },
     "nqa1": true,
     "simNodeId": "hpi-pump-1",
     "simPumpId": "hpi-pump-1",
     "initialNcg": {
-     "N2": 0.00037079410894846643,
-     "O2": 0.00009982918317843323
+     "N2": 0.00037091165006929286,
+     "O2": 0.00009986082886480968
     }
    }
   ],
@@ -2466,14 +2466,14 @@
      }
     ],
     "fluid": {
-     "temperature": 300.0010992976544,
-     "pressure": 205342.10500607785,
+     "temperature": 300.0010995103336,
+     "pressure": 205342.12764733855,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "ncg": {
-      "N2": 1.7793274400227183e-10,
-      "O2": 4.790496953907323e-11,
+      "N2": 1.7767550237258226e-10,
+      "O2": 4.783571217723371e-11,
       "H2": 0,
       "He": 0,
       "CO": 0,
@@ -2493,8 +2493,8 @@
       "HCl": 0
      },
      "volume": 1.2984,
-     "gasVolume": 2.790950031643384e-12,
-     "steamPressure": 3536.079795526515
+     "gasVolume": 2.786915089980501e-12,
+     "steamPressure": 3536.0798397386097
     },
     "nqa1": true,
     "pressureRating": 230,
@@ -2537,14 +2537,14 @@
      }
     ],
     "fluid": {
-     "temperature": 300.0010992976544,
-     "pressure": 205342.10500607785,
+     "temperature": 300.0010995103336,
+     "pressure": 205342.12764733855,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "ncg": {
-      "N2": 1.7793274400227183e-10,
-      "O2": 4.790496953907323e-11,
+      "N2": 1.7767550237258226e-10,
+      "O2": 4.783571217723371e-11,
       "H2": 0,
       "He": 0,
       "CO": 0,
@@ -2564,8 +2564,8 @@
       "HCl": 0
      },
      "volume": 1.2984,
-     "gasVolume": 2.790950031643384e-12,
-     "steamPressure": 3536.079795526515
+     "gasVolume": 2.786915089980501e-12,
+     "steamPressure": 3536.0798397386097
     },
     "nqa1": true,
     "crackingPressure": 10000,
@@ -2602,10 +2602,10 @@
      }
     ],
     "fluid": {
-     "temperature": 300.3016830154174,
-     "pressure": 3599.8706481307017,
+     "temperature": 300.3016830154175,
+     "pressure": 3599.8706481307163,
      "phase": "two-phase",
-     "quality": 0.00003191282290066275,
+     "quality": 0.000031912822900675514,
      "flowRate": 0,
      "separation": 1,
      "ncg": {
@@ -2631,11 +2631,11 @@
      },
      "volume": 904.7786842338604,
      "gasVolume": 497.64627024905315,
-     "steamPressure": 3599.8706481307017
+     "steamPressure": 3599.8706481307163
     },
     "initialNcg": {
-     "N2": 0.7799982946982468,
-     "O2": 0.20999954088029718
+     "N2": 0.779998294698247,
+     "O2": 0.20999954088029724
     },
     "nqa1": true,
     "simNodeId": "bleed-1",
@@ -2676,14 +2676,14 @@
      }
     ],
     "fluid": {
-     "temperature": 561.2533657031928,
-     "pressure": 15225928.63690843,
+     "temperature": 561.2539841242836,
+     "pressure": 15225923.228580125,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 3.3747997521501523,
      "gasVolume": 0,
-     "steamPressure": 15225928.63690843
+     "steamPressure": 15225923.228580125
     },
     "nqa1": true,
     "pressureRating": 172,
@@ -2731,15 +2731,15 @@
      }
     ],
     "fluid": {
-     "temperature": 543.0424335381119,
-     "pressure": 5493589.142968475,
+     "temperature": 543.042642069127,
+     "pressure": 5493607.205067111,
      "phase": "two-phase",
-     "quality": 0.8294957440047659,
+     "quality": 0.8295058236796875,
      "flowRate": 0,
-     "separation": -1.5019121894086802e-14,
+     "separation": 0,
      "volume": 29.473627103170013,
-     "gasVolume": 29.254121405536296,
-     "steamPressure": 5493589.142968475
+     "gasVolume": 29.25413608056469,
+     "steamPressure": 5493607.205067111
     },
     "pressureRating": 76,
     "nqa1": true,
@@ -2780,15 +2780,15 @@
      }
     ],
     "fluid": {
-     "temperature": 543.0424335381119,
-     "pressure": 5493589.142968475,
+     "temperature": 543.042642069127,
+     "pressure": 5493607.205067111,
      "phase": "two-phase",
-     "quality": 0.8294957440047659,
+     "quality": 0.8295058236796875,
      "flowRate": 0,
-     "separation": -1.5019121894086802e-14,
+     "separation": 0,
      "volume": 29.473627103170013,
-     "gasVolume": 29.254121405536296,
-     "steamPressure": 5493589.142968475
+     "gasVolume": 29.25413608056469,
+     "steamPressure": 5493607.205067111
     },
     "nqa1": true,
     "pressureRating": 80,
@@ -2832,15 +2832,15 @@
      }
     ],
     "fluid": {
-     "temperature": 543.0424335381119,
-     "pressure": 5493589.142968475,
+     "temperature": 543.042642069127,
+     "pressure": 5493607.205067111,
      "phase": "two-phase",
-     "quality": 0.8294957440047659,
+     "quality": 0.8295058236796875,
      "flowRate": 0,
-     "separation": -1.5019121894086802e-14,
+     "separation": 0,
      "volume": 29.473627103170013,
-     "gasVolume": 29.254121405536296,
-     "steamPressure": 5493589.142968475
+     "gasVolume": 29.25413608056469,
+     "steamPressure": 5493607.205067111
     },
     "nqa1": true,
     "pressureRating": 80,
@@ -2884,15 +2884,15 @@
      }
     ],
     "fluid": {
-     "temperature": 543.0424335381119,
-     "pressure": 5493589.142968475,
+     "temperature": 543.042642069127,
+     "pressure": 5493607.205067111,
      "phase": "two-phase",
-     "quality": 0.8294957440047659,
+     "quality": 0.8295058236796875,
      "flowRate": 0,
-     "separation": -1.5019121894086802e-14,
+     "separation": 0,
      "volume": 29.473627103170013,
-     "gasVolume": 29.254121405536296,
-     "steamPressure": 5493589.142968475
+     "gasVolume": 29.25413608056469,
+     "steamPressure": 5493607.205067111
     },
     "nqa1": false,
     "pressureRating": 80,
@@ -2934,15 +2934,15 @@
      }
     ],
     "fluid": {
-     "temperature": 543.0424335381119,
-     "pressure": 5493589.142968475,
+     "temperature": 543.042642069127,
+     "pressure": 5493607.205067111,
      "phase": "two-phase",
-     "quality": 0.8294957440047659,
+     "quality": 0.8295058236796875,
      "flowRate": 0,
-     "separation": -1.5019121894086802e-14,
+     "separation": 0,
      "volume": 29.473627103170013,
-     "gasVolume": 29.254121405536296,
-     "steamPressure": 5493589.142968475
+     "gasVolume": 29.25413608056469,
+     "steamPressure": 5493607.205067111
     },
     "nqa1": false,
     "pressureRating": 80,
@@ -2972,7 +2972,7 @@
     "ratedPower": 959000000,
     "ratedSteamFlow": 1150,
     "efficiency": 0.85,
-    "governorValve": 0.6450479024577135,
+    "governorValve": 0.6450399384547532,
     "generatorEfficiency": 0.98,
     "designInletPressure": 5000000,
     "pressureRating": 90,
@@ -2996,10 +2996,10 @@
      }
     ],
     "inletFluid": {
-     "temperature": 326.4381711013,
-     "pressure": 14513.1687606153,
+     "temperature": 326.43790773931545,
+     "pressure": 14512.982360942144,
      "phase": "two-phase",
-     "quality": 0.7529287999198604,
+     "quality": 0.7529317461320258,
      "flowRate": 0
     },
     "outletFluid": {
@@ -3032,7 +3032,7 @@
     "height": 7,
     "pressureRating": 2,
     "heatRejection": 0,
-    "fillLevel": 0.20400734854415387,
+    "fillLevel": 0.20400900001539451,
     "coolingWaterTemp": 293,
     "coolingWaterFlow": 90000,
     "coolingCapacity": 2000000000,
@@ -3064,15 +3064,15 @@
      }
     ],
     "fluid": {
-     "temperature": 307.05684706453803,
-     "pressure": 5297.244626076095,
+     "temperature": 307.0566881427981,
+     "pressure": 5297.197591677171,
      "phase": "two-phase",
-     "quality": 0.0001469758495021388,
+     "quality": 0.0001469731224171631,
      "flowRate": 0,
-     "separation": 0.9997310170680392,
+     "separation": 0.9997310315529823,
      "volume": 1008,
-     "gasVolume": 802.3605926674929,
-     "steamPressure": 5297.244626076095
+     "gasVolume": 802.3589279844823,
+     "steamPressure": 5297.197591677171
     },
     "nqa1": false,
     "operatingPressure": 5000,
@@ -3119,14 +3119,14 @@
      }
     ],
     "fluid": {
-     "temperature": 307.10197430793824,
-     "pressure": 647934.3235543694,
+     "temperature": 307.1017971207549,
+     "pressure": 647933.2224224049,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 8.107347892511331,
      "gasVolume": 0,
-     "steamPressure": 647934.3235543694
+     "steamPressure": 647933.2224224049
     },
     "nqa1": false,
     "simNodeId": "cond-pump-1",
@@ -3147,7 +3147,7 @@
     "elevation": 0,
     "diameter": 0.5,
     "running": true,
-    "speed": 0.7401812749926823,
+    "speed": 0.7401826834359806,
     "ratedFlow": 750,
     "ratedHead": 1000,
     "pressureRating": 130,
@@ -3171,14 +3171,14 @@
      }
     ],
     "fluid": {
-     "temperature": 307.10197430793824,
-     "pressure": 647934.3235543694,
+     "temperature": 307.1017971207549,
+     "pressure": 647933.2224224049,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 8.107347892511331,
      "gasVolume": 0,
-     "steamPressure": 647934.3235543694
+     "steamPressure": 647933.2224224049
     },
     "nqa1": false,
     "simNodeId": "fw-pump-1",
@@ -3219,14 +3219,14 @@
      }
     ],
     "fluid": {
-     "temperature": 307.10197430793824,
-     "pressure": 647934.3235543694,
+     "temperature": 307.1017971207549,
+     "pressure": 647933.2224224049,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 8.107347892511331,
      "gasVolume": 0,
-     "steamPressure": 647934.3235543694
+     "steamPressure": 647933.2224224049
     },
     "nqa1": true,
     "crackingPressure": 10000,
@@ -3249,7 +3249,7 @@
     "elevation": 0,
     "diameter": 0.5,
     "running": true,
-    "speed": 0.7412249650664353,
+    "speed": 0.7412264977413079,
     "ratedFlow": 750,
     "ratedHead": 1000,
     "pressureRating": 130,
@@ -3273,14 +3273,14 @@
      }
     ],
     "fluid": {
-     "temperature": 307.10197430793824,
-     "pressure": 647934.3235543694,
+     "temperature": 307.1017971207549,
+     "pressure": 647933.2224224049,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 8.107347892511331,
      "gasVolume": 0,
-     "steamPressure": 647934.3235543694
+     "steamPressure": 647933.2224224049
     },
     "nqa1": false,
     "simNodeId": "fw-pump-2",
@@ -3321,14 +3321,14 @@
      }
     ],
     "fluid": {
-     "temperature": 307.10197430793824,
-     "pressure": 647934.3235543694,
+     "temperature": 307.1017971207549,
+     "pressure": 647933.2224224049,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "volume": 8.107347892511331,
      "gasVolume": 0,
-     "steamPressure": 647934.3235543694
+     "steamPressure": 647933.2224224049
     },
     "nqa1": true,
     "crackingPressure": 10000,
@@ -3352,7 +3352,7 @@
     "width": 11,
     "height": 12,
     "wallThickness": 0.02,
-    "fillLevel": 0.899999827167127,
+    "fillLevel": 0.8999998271671266,
     "pressureRating": 2,
     "ports": [
      {
@@ -3365,15 +3365,15 @@
      }
     ],
     "fluid": {
-     "temperature": 300.30181871137785,
-     "pressure": 3599.899185619419,
+     "temperature": 300.3018187111058,
+     "pressure": 3599.89918556223,
      "phase": "two-phase",
-     "quality": 0.0000029012765860771427,
+     "quality": 0.000002901276586007106,
      "flowRate": 0,
      "separation": 1,
      "ncg": {
-      "N2": 3563.9404962543313,
-      "O2": 959.5224412992433,
+      "N2": 3563.940496254329,
+      "O2": 959.5224412992432,
       "H2": 0,
       "He": 0,
       "CO": 0,
@@ -3393,12 +3393,12 @@
       "HCl": 0
      },
      "volume": 1140.398133253095,
-     "gasVolume": 114.08519673859323,
-     "steamPressure": 3599.899185619419
+     "gasVolume": 114.08519673859368,
+     "steamPressure": 3599.89918556223
     },
     "initialNcg": {
-     "N2": 0.7799974079580678,
-     "O2": 0.20999930214255677
+     "N2": 0.7799974079573575,
+     "O2": 0.20999930214236562
     },
     "nqa1": true,
     "simNodeId": "cst-1",
@@ -3443,14 +3443,14 @@
      }
     ],
     "fluid": {
-     "temperature": 300.0010992976544,
-     "pressure": 205342.10500607785,
+     "temperature": 300.0010995103336,
+     "pressure": 205342.12764733855,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "ncg": {
-      "N2": 1.7793274400227183e-10,
-      "O2": 4.790496953907323e-11,
+      "N2": 1.7767550237258226e-10,
+      "O2": 4.783571217723371e-11,
       "H2": 0,
       "He": 0,
       "CO": 0,
@@ -3470,15 +3470,15 @@
       "HCl": 0
      },
      "volume": 1.2984,
-     "gasVolume": 2.790950031643384e-12,
-     "steamPressure": 3536.079795526515
+     "gasVolume": 2.786915089980501e-12,
+     "steamPressure": 3536.0798397386097
     },
     "nqa1": true,
     "simNodeId": "efw-pump-1",
     "simPumpId": "efw-pump-1",
     "initialNcg": {
-     "N2": 0.0002459446590445792,
-     "O2": 0.00006621586974277139
+     "N2": 0.0002457668108631784,
+     "O2": 0.00006616798754008652
     }
    }
   ],
@@ -3516,14 +3516,14 @@
      }
     ],
     "fluid": {
-     "temperature": 300.0010992976544,
-     "pressure": 205342.10500607785,
+     "temperature": 300.0010995103336,
+     "pressure": 205342.12764733855,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "ncg": {
-      "N2": 1.7793274400227183e-10,
-      "O2": 4.790496953907323e-11,
+      "N2": 1.7767550237258226e-10,
+      "O2": 4.783571217723371e-11,
       "H2": 0,
       "He": 0,
       "CO": 0,
@@ -3543,8 +3543,8 @@
       "HCl": 0
      },
      "volume": 1.2984,
-     "gasVolume": 2.790950031643384e-12,
-     "steamPressure": 3536.079795526515
+     "gasVolume": 2.786915089980501e-12,
+     "steamPressure": 3536.0798397386097
     },
     "nqa1": true,
     "pressureRating": 130,
@@ -3586,14 +3586,14 @@
      }
     ],
     "fluid": {
-     "temperature": 300.0010992976544,
-     "pressure": 205342.10500607785,
+     "temperature": 300.0010995103336,
+     "pressure": 205342.12764733855,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "ncg": {
-      "N2": 1.7793274400227183e-10,
-      "O2": 4.790496953907323e-11,
+      "N2": 1.7767550237258226e-10,
+      "O2": 4.783571217723371e-11,
       "H2": 0,
       "He": 0,
       "CO": 0,
@@ -3613,8 +3613,8 @@
       "HCl": 0
      },
      "volume": 1.2984,
-     "gasVolume": 2.790950031643384e-12,
-     "steamPressure": 3536.079795526515
+     "gasVolume": 2.786915089980501e-12,
+     "steamPressure": 3536.0798397386097
     },
     "nqa1": true,
     "pressureRating": 130,
@@ -3656,14 +3656,14 @@
      }
     ],
     "fluid": {
-     "temperature": 300.0010992976544,
-     "pressure": 205342.10500607785,
+     "temperature": 300.0010995103336,
+     "pressure": 205342.12764733855,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "ncg": {
-      "N2": 1.7793274400227183e-10,
-      "O2": 4.790496953907323e-11,
+      "N2": 1.7767550237258226e-10,
+      "O2": 4.783571217723371e-11,
       "H2": 0,
       "He": 0,
       "CO": 0,
@@ -3683,8 +3683,8 @@
       "HCl": 0
      },
      "volume": 1.2984,
-     "gasVolume": 2.790950031643384e-12,
-     "steamPressure": 3536.079795526515
+     "gasVolume": 2.786915089980501e-12,
+     "steamPressure": 3536.0798397386097
     },
     "nqa1": true,
     "crackingPressure": 10000,
@@ -3727,14 +3727,14 @@
      }
     ],
     "fluid": {
-     "temperature": 300.0010992976544,
-     "pressure": 205342.10500607785,
+     "temperature": 300.0010995103336,
+     "pressure": 205342.12764733855,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "ncg": {
-      "N2": 1.7793274400227183e-10,
-      "O2": 4.790496953907323e-11,
+      "N2": 1.7767550237258226e-10,
+      "O2": 4.783571217723371e-11,
       "H2": 0,
       "He": 0,
       "CO": 0,
@@ -3754,8 +3754,8 @@
       "HCl": 0
      },
      "volume": 1.2984,
-     "gasVolume": 2.790950031643384e-12,
-     "steamPressure": 3536.079795526515
+     "gasVolume": 2.786915089980501e-12,
+     "steamPressure": 3536.0798397386097
     },
     "nqa1": true,
     "pressureRating": 130,
@@ -3797,14 +3797,14 @@
      }
     ],
     "fluid": {
-     "temperature": 300.0010992976544,
-     "pressure": 205342.10500607785,
+     "temperature": 300.0010995103336,
+     "pressure": 205342.12764733855,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "ncg": {
-      "N2": 1.7793274400227183e-10,
-      "O2": 4.790496953907323e-11,
+      "N2": 1.7767550237258226e-10,
+      "O2": 4.783571217723371e-11,
       "H2": 0,
       "He": 0,
       "CO": 0,
@@ -3824,8 +3824,8 @@
       "HCl": 0
      },
      "volume": 1.2984,
-     "gasVolume": 2.790950031643384e-12,
-     "steamPressure": 3536.079795526515
+     "gasVolume": 2.786915089980501e-12,
+     "steamPressure": 3536.0798397386097
     },
     "nqa1": true,
     "pressureRating": 130,
@@ -3867,14 +3867,14 @@
      }
     ],
     "fluid": {
-     "temperature": 300.0010992976544,
-     "pressure": 205342.10500607785,
+     "temperature": 300.0010995103336,
+     "pressure": 205342.12764733855,
      "phase": "liquid",
      "quality": 0,
      "flowRate": 0,
      "ncg": {
-      "N2": 1.7793274400227183e-10,
-      "O2": 4.790496953907323e-11,
+      "N2": 1.7767550237258226e-10,
+      "O2": 4.783571217723371e-11,
       "H2": 0,
       "He": 0,
       "CO": 0,
@@ -3894,8 +3894,8 @@
       "HCl": 0
      },
      "volume": 1.2984,
-     "gasVolume": 2.790950031643384e-12,
-     "steamPressure": 3536.079795526515
+     "gasVolume": 2.786915089980501e-12,
+     "steamPressure": 3536.0798397386097
     },
     "nqa1": true,
     "crackingPressure": 10000,
@@ -3927,20 +3927,20 @@
     "fillLevel": 0,
     "ports": [],
     "fluid": {
-     "temperature": 292.99592905338847,
-     "pressure": 101318.00149392955,
+     "temperature": 292.9959290516429,
+     "pressure": 101318.00149386533,
      "phase": "vapor",
      "quality": 1,
      "flowRate": 0,
      "ncg": {
-      "N2": 41622.03342851766,
-      "O2": 11205.60873182515,
+      "N2": 41622.0334288606,
+      "O2": 11205.608731880222,
       "H2": 0,
       "He": 0,
       "CO": 0,
       "CO2": 0,
       "Xe": 0,
-      "Ar": 480.38565391206237,
+      "Ar": 480.38565393119853,
       "I": 0,
       "Cs": 0,
       "Te": 0,
@@ -3955,12 +3955,12 @@
      },
      "volume": 1300,
      "gasVolume": 1300,
-     "steamPressure": 1422.7377460658754
+     "steamPressure": 1422.7377458150877
     },
     "initialNcg": {
-     "N2": 0.779965828327331,
-     "O2": 0.2099847406888512,
-     "Ar": 0.00900206846245456
+     "N2": 0.7799658283291108,
+     "O2": 0.20998474068863215,
+     "Ar": 0.009002068462759527
     },
     "nqa1": true,
     "wallThickness": 0.563,
@@ -4300,6 +4300,196 @@
      }
     }
    }
+  ],
+  [
+   "ctl-trip-1",
+   {
+    "id": "ctl-trip-1",
+    "rotation": 0,
+    "type": "controller",
+    "label": "Turbine Trip (Feed Pumps)",
+    "position": {
+     "x": 79,
+     "y": 56
+    },
+    "elevation": 0,
+    "width": 2.5,
+    "height": 2.5,
+    "ports": [],
+    "containedBy": "bui-ctl",
+    "controllerType": "trip",
+    "trip": {
+     "conditions": [
+      {
+       "sensor": {
+        "op": "max",
+        "inputs": [
+         {
+          "kind": "connection-flow",
+          "targetId": "flow-cond-pump-1-fw-pump-1"
+         },
+         {
+          "kind": "connection-flow",
+          "targetId": "flow-cond-pump-1-fw-pump-2"
+         }
+        ]
+       },
+       "below": 50
+      }
+     ],
+     "actions": [
+      {
+       "kind": "valve",
+       "id": "val-tsv-1",
+       "position": 0
+      }
+     ]
+    }
+   }
+  ],
+  [
+   "ctl-trip-2",
+   {
+    "id": "ctl-trip-2",
+    "rotation": 0,
+    "type": "controller",
+    "label": "Reactor Trip (2355 psig)",
+    "position": {
+     "x": 82.5,
+     "y": 56
+    },
+    "elevation": 0,
+    "width": 2.5,
+    "height": 2.5,
+    "ports": [],
+    "containedBy": "bui-ctl",
+    "controllerType": "trip",
+    "trip": {
+     "conditions": [
+      {
+       "sensor": {
+        "op": "max",
+        "inputs": [
+         {
+          "kind": "node-pressure",
+          "targetId": "pipe-riser-1"
+         },
+         {
+          "kind": "node-pressure",
+          "targetId": "pipe-riser-2"
+         }
+        ]
+       },
+       "above": 16338513
+      }
+     ],
+     "actions": [
+      {
+       "kind": "scram",
+       "reason": "high reactor coolant pressure"
+      }
+     ]
+    }
+   }
+  ],
+  [
+   "ctl-start-1",
+   {
+    "id": "ctl-start-1",
+    "rotation": 0,
+    "type": "controller",
+    "label": "EFW Pump Start (Feed Pumps)",
+    "position": {
+     "x": 86,
+     "y": 56
+    },
+    "elevation": 0,
+    "width": 2.5,
+    "height": 2.5,
+    "ports": [],
+    "containedBy": "bui-ctl",
+    "controllerType": "trip",
+    "trip": {
+     "conditions": [
+      {
+       "sensor": {
+        "op": "max",
+        "inputs": [
+         {
+          "kind": "connection-flow",
+          "targetId": "flow-cond-pump-1-fw-pump-1"
+         },
+         {
+          "kind": "connection-flow",
+          "targetId": "flow-cond-pump-1-fw-pump-2"
+         }
+        ]
+       },
+       "below": 50
+      }
+     ],
+     "actions": [
+      {
+       "kind": "pump",
+       "id": "efw-pump-1",
+       "running": true,
+       "speed": 1
+      }
+     ]
+    }
+   }
+  ],
+  [
+   "ctl-start-2",
+   {
+    "id": "ctl-start-2",
+    "rotation": 0,
+    "type": "controller",
+    "label": "Injection Start (1640 psig)",
+    "position": {
+     "x": 89.5,
+     "y": 56
+    },
+    "elevation": 0,
+    "width": 2.5,
+    "height": 2.5,
+    "ports": [],
+    "containedBy": "bui-ctl",
+    "controllerType": "trip",
+    "trip": {
+     "conditions": [
+      {
+       "sensor": {
+        "op": "max",
+        "inputs": [
+         {
+          "kind": "node-pressure",
+          "targetId": "pipe-riser-1"
+         },
+         {
+          "kind": "node-pressure",
+          "targetId": "pipe-riser-2"
+         }
+        ]
+       },
+       "below": 11408759
+      }
+     ],
+     "actions": [
+      {
+       "kind": "pump",
+       "id": "hpi-pump-1",
+       "running": true,
+       "speed": 1
+      },
+      {
+       "kind": "valve",
+       "id": "val-hpi-1",
+       "position": 1
+      }
+     ]
+    }
+   }
   ]
  ],
  "connections": [
@@ -4325,7 +4515,7 @@
    "flowArea": 1.2,
    "length": 3,
    "resistanceCoeff": 3,
-   "initialFlowRate": 2535.3
+   "initialFlowRate": 2535.2
   },
   {
    "fromComponentId": "hx-1",
@@ -4338,7 +4528,7 @@
    "flowArea": 3,
    "length": 2.3,
    "resistanceCoeff": 1,
-   "initialFlowRate": 2535.7
+   "initialFlowRate": 2535.6
   },
   {
    "fromComponentId": "sep-1",
@@ -4350,7 +4540,7 @@
    "flowArea": 0.9,
    "length": 2,
    "resistanceCoeff": 3,
-   "initialFlowRate": 1957.8
+   "initialFlowRate": 1957.7
   },
   {
    "fromComponentId": "cb-1",
@@ -4484,7 +4674,7 @@
    "flowArea": 1.2,
    "length": 3,
    "resistanceCoeff": 3,
-   "initialFlowRate": 2537.1
+   "initialFlowRate": 2537
   },
   {
    "fromComponentId": "hx-2",
@@ -4497,7 +4687,7 @@
    "flowArea": 3,
    "length": 2.3,
    "resistanceCoeff": 1,
-   "initialFlowRate": 2537.5
+   "initialFlowRate": 2537.4
   },
   {
    "fromComponentId": "sep-2",
@@ -4509,7 +4699,7 @@
    "flowArea": 0.9,
    "length": 2,
    "resistanceCoeff": 3,
-   "initialFlowRate": 1960.3
+   "initialFlowRate": 1960.2
   },
   {
    "fromComponentId": "cb-1",
@@ -4561,7 +4751,7 @@
    "fromElevation": 0.7,
    "toElevation": 0.355,
    "resistanceCoeff": 1,
-   "initialFlowRate": 4343.7
+   "initialFlowRate": 4343.6
   },
   {
    "fromComponentId": "pipe-suction-3",
@@ -4601,7 +4791,7 @@
    "fromElevation": 0.7,
    "toElevation": 0.355,
    "resistanceCoeff": 1,
-   "initialFlowRate": 4343.7
+   "initialFlowRate": 4343.6
   },
   {
    "fromComponentId": "pipe-suction-4",
@@ -5171,7 +5361,7 @@
   "events": [
    {
     "time": 60,
-    "message": "04:00:37 - feedwater pumps trip, and the turbine with them",
+    "message": "04:00:37 - feedwater pumps trip",
     "actions": [
      {
       "kind": "pump",
@@ -5199,50 +5389,6 @@
       "id": "ctl-fw-2",
       "mode": "manual",
       "manualOutput": 0
-     },
-     {
-      "kind": "valve",
-      "id": "val-tsv-1",
-      "position": 0
-     }
-    ]
-   },
-   {
-    "time": 68,
-    "message": "Reactor trips on high pressure",
-    "actions": [
-     {
-      "kind": "scram",
-      "reason": "high reactor coolant pressure"
-     }
-    ]
-   },
-   {
-    "time": 74,
-    "message": "Emergency feed pumps are running, against block valves left shut",
-    "actions": [
-     {
-      "kind": "pump",
-      "id": "efw-pump-1",
-      "running": true,
-      "speed": 1
-     }
-    ]
-   },
-   {
-    "time": 181,
-    "message": "High pressure injection starts by itself on low pressure",
-    "actions": [
-     {
-      "kind": "pump",
-      "id": "hpi-pump-1",
-      "running": true,
-      "speed": 1
-     },
-     {
-      "kind": "valve",
-      "id": "val-hpi-1",
-      "position": 1
      }
     ]
    },
@@ -5250,6 +5396,11 @@
     "time": 338,
     "message": "Pressurizer level is rising fast: operators throttle injection, fearing a full pressurizer",
     "actions": [
+     {
+      "kind": "controller",
+      "id": "ctl-start-2",
+      "mode": "manual"
+     },
      {
       "kind": "valve",
       "id": "val-hpi-1",

@@ -57,6 +57,7 @@ import {
 } from '../water-properties';
 import { compressorHead } from './compressor';
 import { pumpDischargeFlow, pumpDrives, pumpLaw, pumpRatingDensity } from './pump-curve';
+import { type JetStream, jetPumpDrop, jetPumpFlows, jetPumpLines, jetPumpOf, streamArea } from './jet-pump';
 import { nodeGasVolume, twoPhaseLiquidDensity } from '../mixture-properties';
 import { columnGravity, levelOf, nodeVoidProfile, sharpProfile, SmearedProfile, WAVES } from './phase-profile';
 
@@ -1389,12 +1390,22 @@ export interface ConnectionHydraulics {
   dP_pressure: number;       // hydrostatic-corrected node pressure difference (Pa)
   dP_gravity: number;        // gravity head along the connection (Pa)
   dP_pump: number;           // pump head at current flow (Pa)
-  dP_driving: number;        // dP_pressure + dP_gravity + dP_pump (Pa)
+  /** What the throat of a jet pump does to this line at the flows its lines
+   *  have now, and what it would with none in this one (operators/jet-pump.ts).
+   *  Zero for any other line. */
+  dP_jet: number;
+  jetHead: number;
+  dP_driving: number;        // dP_pressure + dP_gravity + dP_pump + dP_jet (Pa)
   dP_friction: number;       // friction at current flow, signed to oppose it (Pa)
   /** A hanging interface: the line is stratified and nothing is driven
    *  either way (see computeConnectionHydraulics). dP_gravity then equals
    *  -(dP_pressure + dP_pump) and dP_driving is zero. */
   stagnant: boolean;
+  /** ...with water at one end and gas at the other, so that the line has a
+   *  surface in it: what would drive it forward (from -> to) and back with each
+   *  end's own fluid in it, Pa. Nothing flows while forward is below zero and
+   *  reverse above. */
+  hanging: { forward: number; reverse: number } | null;
   /** The Reynolds-INDEPENDENT form-loss K after throttling (K_form/frac²),
    *  on the forward branch. Diagnostic only - the solvers read the quadratic
    *  and linear coefficients below, which already contain it. */
@@ -1851,6 +1862,12 @@ export function updateLineColumns(state: SimulationState, dt: number): void {
   }
 }
 
+/** What a line into a jet pump is carrying, kg/m3. */
+export function jetLineDensity(state: SimulationState, conn: FlowConnection): number {
+  const forward = conn.massFlowRate >= 0;
+  return drawAtEnd(state.flowNodes.get(forward ? conn.fromNodeId : conn.toNodeId)!, conn, forward, conn.massFlowRate).rho;
+}
+
 /**
  * Evaluate the shared momentum-equation ingredients for a connection at its
  * current flow rate. Pure evaluation - never mutates state.
@@ -1966,6 +1983,24 @@ export function computeConnectionHydraulics(
     }
   }
 
+  // The throat of a jet pump, where this line is one of those that meet there
+  let dP_jet = 0, jetHead = 0, jetSlope = 0, nozzle = Infinity;
+  const jetNode = jetPumpOf(state, conn);
+  if (jetNode) {
+    const jet = jetNode.jetPump!, stream: JetStream = conn.jetStream!;
+    const lines = jetPumpLines(state, jetNode).map(l => ({
+      stream: l.stream, flow: l.sign * l.conn.massFlowRate, own: l.conn === conn,
+      rho: l.conn === conn ? rho_flow : jetLineDensity(state, l.conn),
+    }));
+    const body = nodeBulkDensity(jetNode), sign = conn.toNodeId === jetNode.id ? 1 : -1;
+    const now = jetPumpDrop(jet, jetPumpFlows(body, lines));
+    const without = jetPumpDrop(jet, jetPumpFlows(body, lines.map(l => l.own ? { ...l, flow: 0 } : l)));
+    dP_jet = -sign * now[stream];
+    jetHead = -sign * without[stream];
+    jetSlope = now.slope[stream][stream];
+    nozzle = streamArea(jet, stream);
+  }
+
   // === The hanging interface ===
   //
   // Here the line's contents are priced from whichever end is upstream of the
@@ -1991,29 +2026,33 @@ export function computeConnectionHydraulics(
   // (Only between different phases. The same fluid warm at one end and cold at
   // the other does not stand in layers with a weightless edge: see
   // updateLineColumns for what fills that line.)
-  let stagnant = false;
+  let stagnant = false, hanging: ConnectionHydraulics['hanging'] = null;
   const otherDraw = dz !== 0 ? drawAtEnd(downstreamNode, conn, currentFlow < 0, -currentFlow) : undefined;
   if (otherDraw && canStratify(drawComp, otherDraw)) {
     const gravityOther = -otherDraw.rho * g * dz;
     // Driving terms with each end's own fluid in the line
-    const drivingHere = dP_pressure - rho_flow * g * dz + dP_pump;
-    const drivingOther = dP_pressure + gravityOther + dP_pump;
+    const drivingHere = dP_pressure - rho_flow * g * dz + dP_pump + jetHead;
+    const drivingOther = dP_pressure + gravityOther + dP_pump + jetHead;
     // Forward-pricing says "not forward" and reverse-pricing says "not
     // reverse" (or the mirror image when the flow is currently reverse)
     const forwardPriced = currentFlow >= 0 ? drivingHere : drivingOther;
     const reversePriced = currentFlow >= 0 ? drivingOther : drivingHere;
     if (forwardPriced < 0 && reversePriced > 0) {
       stagnant = true;
-      dP_gravity = -(dP_pressure + dP_pump);
+      if (drawComp.phase !== 'mixture' && otherDraw.phase !== 'mixture' && !jetHead) {
+        hanging = { forward: forwardPriced, reverse: reversePriced };
+      }
+      dP_gravity = -(dP_pressure + dP_pump + jetHead);
     }
   }
 
-  const dP_driving = dP_pressure + dP_gravity + dP_pump;
+  const dP_driving = dP_pressure + dP_gravity + dP_pump + dP_jet;
 
   // === Resistances ===
 
   const restriction = connectionRestriction(state, conn, toNode);
-  const { valveClosed, governorClosed, throatArea } = restriction;
+  const { valveClosed, governorClosed } = restriction;
+  const throatArea = Math.min(restriction.throatArea, nozzle);
 
   // Form losses: Reynolds-independent K the component declares. Throttling
   // increases them, as K/frac² or by the valve's own seat (see connectionRestriction - the same fraction
@@ -2051,7 +2090,7 @@ export function computeConnectionHydraulics(
   // above (the wall term's slope carries df/dRe), plus the pump's falling head
   // curve, off the same coefficient as its head. Both in Pa per (kg/s).
   const resistanceSlope = 2 * (formQuad + reversePump) * Math.abs(currentFlow) + wallFriction.slope
-    + pumpLin + 2 * pumpQuad * Math.max(0, pumpFlow);
+    + pumpLin + 2 * pumpQuad * Math.max(0, pumpFlow) + jetSlope;
 
   const checkValve = findCheckValveForConnection(state, conn.id);
 
@@ -2063,13 +2102,13 @@ export function computeConnectionHydraulics(
 
   return {
     A, throatArea, L, flowPhase, drawComp, rho_flow, v,
-    dP_pressure, dP_gravity, dP_pump, dP_driving, dP_friction,
+    dP_pressure, dP_gravity, dP_pump, dP_jet, jetHead, dP_driving, dP_friction,
     K_form, wallFriction, mu_flow, resistanceSlope,
     frictionQuadForward, frictionQuadReverse,
     frictionLinForward, frictionLinReverse,
     pumpShutoff, pumpLin, pumpQuad,
     valveClosed, governorClosed,
-    stagnant,
+    stagnant, hanging,
     checkValve,
     crackingPressure: checkValve?.crackingPressure ?? 0,
     upstreamNode, downstreamNode,
