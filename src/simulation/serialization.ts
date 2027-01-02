@@ -52,6 +52,7 @@ export function serializeSimulationState(state: SimulationState): unknown {
       valves: Array.from(s.components.valves.entries()),
       checkValves: Array.from(s.components.checkValves.entries()),
       controllers: Array.from(s.components.controllers.entries()),
+      trips: s.components.trips && Array.from(s.components.trips.entries()),
     },
     energyDiagnostics: s.energyDiagnostics
       ? {
@@ -70,6 +71,7 @@ export function serializeSimulationState(state: SimulationState): unknown {
     // The ground model is derived from its spec, and holds typed arrays and
     // infinities that JSON would mangle: only the spec travels
     terrain: s.terrain ? { spec: s.terrain.spec } : undefined,
+    spills: s.spills ? Array.from(s.spills.entries()) : undefined,
     surfaceWater: s.surfaceWater
       ? {
           volumes: Array.from(s.surfaceWater.volumes.entries()),
@@ -322,6 +324,7 @@ export function deserializeSimulationState(
       valves: new Map(d.components.valves),
       checkValves: new Map(d.components.checkValves),
       controllers: new Map(d.components.controllers),
+      ...(d.components.trips ? { trips: new Map(d.components.trips) } : {}),
     },
     energyDiagnostics: d.energyDiagnostics
       ? {
@@ -363,6 +366,7 @@ export function deserializeSimulationState(
       `as fine as freshly released aerosol, so it settles out more slowly than it would have.`);
   }
 
+  if (d.spills) state.spills = new Map(d.spills);
   if (d.surfaceWater) {
     state.surfaceWater = restoreSurfaceWater(d.surfaceWater, state.terrain, state.time, onLoss);
   }

@@ -73,7 +73,8 @@ import {
   ALL_GAS_SPECIES,
   GasSpecies
 } from '../simulation/gas-properties';
-import { IceCondenserComponent, RecombinerComponent, PidControllerConfig, SeparatorComponent } from '../types';
+import { IceCondenserComponent, RecombinerComponent, PidControllerConfig, JetPumpComponent, SeparatorComponent } from '../types';
+import { jetPumpAreas, jetPumpBankWidth, jetPumpPorts } from '../jet-pump-geometry';
 import { separatorBankWidth, separatorPorts } from '../separator-geometry';
 import { iceCondenserPorts, iceCondenserSizes } from '../ice-condenser-geometry';
 import { recombinerBank, RECOMBINER_HEIGHT } from '../recombiner-geometry';
@@ -542,6 +543,27 @@ export class ConstructionManager {
         break;
       }
 
+      case 'jet-pump': {
+        const shape = {
+          units: Math.round(props.units), nozzleDiameter: props.nozzleDiameter, throatDiameter: props.throatDiameter,
+          outletDiameter: props.outletDiameter, height: props.height,
+          nozzleLoss: props.nozzleLoss, suctionLoss: props.suctionLoss, diffuserLoss: props.diffuserLoss,
+          ringDiameter: props.ringDiameter ?? 0, ringAngle: props.ringAngle ?? 0,
+        };
+        jetPumpAreas({ id, ...shape });          // throws, saying what does not fit
+        const jet: JetPumpComponent = {
+          id, type: 'jetPump', label: props.name || 'Jet Pumps',
+          position: { x: worldX, y: worldY }, rotation: 0, elevation: props.elevation ?? 0,
+          ...shape, width: jetPumpBankWidth(shape),
+          fillLevel: props.initialLevel / 100, pressureRating: props.pressureRating,
+          ports: jetPumpPorts(id, shape), fluid: defaultFluid,
+          ...(props.initialNcg ? { initialNcg: props.initialNcg } : {}),
+        };
+        this.plantState.components.set(id, jet);
+        (jet as any).nqa1 = props.nqa1 ?? true;
+        break;
+      }
+
       case 'separator': {
         const units = Math.round(props.units);
         const width = separatorBankWidth(units, props.barrelDiameter);
@@ -992,9 +1014,9 @@ export class ConstructionManager {
           plenumLength: plenumLen
         };
 
-        for (const [pick, fluid] of [[props.tubeCoolant, hx.primaryFluid!], [props.shellCoolant, hx.secondaryFluid!]] as const) {
+        for (const [pick, fluid, side] of [[props.tubeCoolant, hx.primaryFluid!, 'tube'], [props.shellCoolant, hx.secondaryFluid!, 'shell']] as const) {
           if (!pick || pick === 'water') continue;
-          const no = cannotHold(hx, pick, this.plantState);
+          const no = cannotHold(hx, pick, this.plantState, side);
           if (no) {
             this.lastRefusal = no;
             return null;
@@ -1829,6 +1851,17 @@ export class ConstructionManager {
         break;
       }
 
+      case 'trip-logic': {
+        const cabinet: ControllerComponent = {
+          id, type: 'controller', controllerType: 'trip', label: props.name || 'Trip Logic',
+          position: { x: worldX, y: worldY }, rotation: 0, elevation: props.elevation ?? 0, width: 1.2, height: 2.0,
+          trip: { conditions: props.conditions, actions: props.actions, delay: props.delay ?? 0 }, ports: [],
+        };
+        (cabinet as any).nqa1 = props.nqa1 ?? true;
+        this.plantState.components.set(id, cabinet);
+        break;
+      }
+
       case 'switchyard': {
         // Switchyard - electrical interconnection to the grid
         // Visual representation: transformer, bus bars, transmission lines
@@ -2241,6 +2274,7 @@ export class ConstructionManager {
     {
       const wired = this.plantState.components.get(id) as Record<string, any> | undefined;
       if (wired && props.powerSupply) wired.powerSupplyId = props.powerSupply;
+      if (wired && props.insulationThickness > 0) wired.insulationThickness = props.insulationThickness / 1000;
       if (wired && props.traceHeating > 0) wired.traceHeating = props.traceHeating;
       if (wired && props.backupPowerSupply) wired.backupPowerSupplyId = props.backupPowerSupply;
     }
@@ -4348,6 +4382,8 @@ export class ConstructionManager {
     if (properties.name !== undefined) {
       component.label = properties.name;
     }
+    if (properties.insulationThickness > 0) component.insulationThickness = properties.insulationThickness / 1000;
+    else if (properties.insulationThickness !== undefined) delete component.insulationThickness;
     // Electrical wiring (any component). Blank = unwired: the field goes.
     if (properties.powerSupply !== undefined) {
       if (properties.powerSupply) component.powerSupplyId = properties.powerSupply;
@@ -4402,6 +4438,18 @@ export class ConstructionManager {
       Object.assign(component, loaded ? next : { ...next, fluid: now.fluid, initialNcg: now.initialNcg });
       if (loaded) delete component.iceLeft;      // a new load is a full one
       for (const p of iceCondenserPorts(next)) component.ports.find((o: Port) => o.id === p.id).position = p.position;
+      this.refreshPinnedConnectionElevations(component as PlantComponent);
+    }
+    if (component.type === 'jetPump') {
+      const next = { ...component } as JetPumpComponent & Record<string, any>;
+      for (const key of ['nozzleDiameter', 'throatDiameter', 'outletDiameter', 'nozzleLoss', 'suctionLoss', 'diffuserLoss', 'ringDiameter', 'ringAngle']) {
+        if (properties[key] !== undefined) next[key] = properties[key];
+      }
+      if (properties.units !== undefined) next.units = Math.round(properties.units);
+      jetPumpAreas(next);                       // (these throw, saying what does not fit)
+      next.width = jetPumpBankWidth(next);
+      Object.assign(component, next);
+      for (const p of jetPumpPorts(component.id, next)) component.ports.find((o: Port) => o.id === p.id).position = p.position;
       this.refreshPinnedConnectionElevations(component as PlantComponent);
     }
     if (component.type === 'separator') {
@@ -5247,7 +5295,10 @@ export class ConstructionManager {
     }
 
     // Controller-specific properties
-    if (component.type === 'controller' && (component as any).controllerType === 'pid') {
+    if (component.type === 'controller' && component.controllerType === 'trip') {
+      const { conditions, actions, delay } = properties;
+      component.trip = { ...component.trip, ...(conditions ? { conditions } : {}), ...(actions ? { actions } : {}), ...(delay !== undefined ? { delay } : {}) };
+    } else if (component.type === 'controller' && (component as any).controllerType === 'pid') {
       // Rebuild the pid config from the dialog fields, preserving the
       // advanced bits the dialog doesn't expose (feedforward, manual gains,
       // runtime mode)

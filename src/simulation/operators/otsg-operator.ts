@@ -6,7 +6,7 @@
  * for these nodes) with the sectioned model of docs/otsg-moving-boundary-
  * design.md:
  *
- *   shell gas --[its streams marched over the metal zones]--> tube metal
+ *   shell gas, or salt or metal --[its streams marched over the metal zones]--> tube metal
  *   tube metal --[transit + standing branches, per section]--> water sections
  *
  * Nothing here assumes which nozzle is an inlet, which way a stream runs, or
@@ -35,7 +35,9 @@
  * an emptying subcooled section never steps its own rate.
  */
 
-import { requireWater, WATER } from '../coolant';
+import { coolantOf, liquidVolumeFraction, requireWater, WATER } from '../coolant';
+import { forcedNusselt, isLiquidMetal, metalBankNusselt } from '../plain-convection';
+import { levelOf } from './phase-profile';
 import { SimulationState, FlowNode, FlowConnection, ThermalNode } from '../types';
 import { RateOperator, ConstraintOperator, StateRates, createZeroRates } from '../rk45-solver';
 import {
@@ -56,7 +58,7 @@ import {
   tempOfSubcooledU,
   otsgAxialProfile,
 } from '../otsg';
-import { nodeHeatCapacity, priceDrawAt, vaporPropsFor, naturalConvectionCoeff, type VaporFluidProps } from './rate-operators';
+import { nodeHeatCapacity, priceDrawAt, vaporPropsFor, liquidPropsFor, naturalConvectionCoeff, type VaporFluidProps } from './rate-operators';
 import { pathExchange } from './exchange-flow';
 import { type DrawComposition, drawCompositionAt, shellDrawTemperature } from './connection-hydraulics';
 import { solveMixtureState } from '../mixture-properties';
@@ -804,6 +806,8 @@ export function otsgWallPin(
  * in - the two estimates of the same through-flow, which differ only by the
  * gas the shell is storing or giving up - and each inflow enters at ITS
  * donor's temperature. Parallel bundles each take `share` of every stream.
+ * `stored` is the share of what leaves a shell of salt or metal that it is
+ * giving up of its own, over what comes in.
  *
  * A shell whose nozzles are all at one elevation gives no axis to read, and
  * falls back to the arrangement a once-through boiler is built for: gas in at
@@ -811,9 +815,9 @@ export function otsgWallPin(
  */
 export function otsgGasStreams(
   state: SimulationState, shell: FlowNode, nZones: number, share: number,
-): { up: number[]; sources: ZoneSource[]; lo: number; hi: number } {
+): { up: number[]; sources: ZoneSource[]; lo: number; hi: number; stored: number } {
   const streams = nodeStreams(state, shell.id);
-  const height = shell.height ?? Math.cbrt(shell.volume);
+  const height = shell.height ?? Math.cbrt(shell.volume), liquid = isLiquidShell(shell);
   let lo = Infinity, hi = -Infinity;
   const elevOf = (st: NodeStream) =>
     (st.isTo ? st.conn.toElevation : st.conn.fromElevation) ?? height / 2;
@@ -824,9 +828,10 @@ export function otsgGasStreams(
   }
   const into = new Array<number>(nZones).fill(0);
   const sources: ZoneSource[] = [];
-  let total = 0;
+  let total = 0, entering = 0, leaving = 0;
   for (const st of streams) {
     if (st.w === 0) continue;
+    if (st.w > 0) entering += st.w; else leaving -= st.w;
     const zone = nozzleZone(hi > lo ? (elevOf(st) - lo) / (hi - lo) : undefined, st.w, 1, nZones);
     const W = st.w * share;
     into[zone] += W;
@@ -838,8 +843,15 @@ export function otsgGasStreams(
   for (let k = 1; k < nZones; k++) {
     below += into[k - 1];
     up[k] = 0.5 * (below - (total - below));
+    // A shell of salt can run empty, tons a second out and nothing in. What it
+    // gives up of its own passes no tubes on the way: only what both ends
+    // agree on does.
+    if (liquid) {
+      const above = below - total;
+      up[k] = below * above > 0 ? Math.sign(below) * Math.min(Math.abs(below), Math.abs(above)) : 0;
+    }
   }
-  return { up, sources, lo, hi };
+  return { up, sources, lo, hi, stored: liquid && leaving > entering ? 1 - entering / leaving : 0 };
 }
 
 /** The temperature a stream flowing INTO `shell` arrives at: its donor's, at
@@ -917,14 +929,14 @@ export function otsgGasMarch(
   heatArea: number, share: number,
 ): { gasQ: number[]; TDraw: number[]; TTarget: number; lo: number; hi: number } {
   const N = zoneTemps.length;
-  const props = shellGasProps(shell);
   // One film per zone: the forced part is the same everywhere, the buoyant
   // part is driven by that zone's own metal-to-gas temperature difference.
   const throughput = otsgShellThroughput(shell, state);
-  const hA = zoneTemps.map(TZone =>
-    shellFilmCoefficient(shell, throughput, props, TZone) * heatArea / N);
-  const cp = props.cpMass;
-  const { up, sources, lo, hi } = otsgGasStreams(state, shell, N, share);
+  const { up, sources, lo, hi, stored } = otsgGasStreams(state, shell, N, share);
+  const hA = zoneTemps.map((TZone, k) =>
+    shellFilmAt(shell, throughput, TZone, lo + (hi - lo) * k / N, lo + (hi - lo) * (k + 1) / N) * heatArea / N);
+  const cp = shellHeatPerDegree(shell);
+  const liquid = isLiquidShell(shell);
   const TBulk = shell.fluid.temperature;
   const march = marchCells(N, 0, N - 1, up, sources, TBulk, TBulk,
     (k, T, W) => {
@@ -935,18 +947,22 @@ export function otsgGasMarch(
     k => zoneTemps[k]);
   // The gas each cell holds: the mean of T(x) = Tm + (TIn - Tm) e^(-NTU x)
   // over the cell, which is Tm + (TIn - TOut) / NTU.
-  let invSum = 0;
+  // (A liquid hardly thins as it warms: equal volumes hold equal weights.)
+  let invSum = 0, sum = 0;
   for (let k = 0; k < N; k++) {
     const W = march.W[k];
     const TCell = !(W > 0) ? zoneTemps[k]
       : hA[k] > 0 ? zoneTemps[k] + (march.TIn[k] - march.TOut[k]) * (W * cp) / hA[k]
       : march.TIn[k];
     invSum += 1 / TCell;
+    sum += TCell;
   }
-  const TTarget = N / invSum;
+  const TTarget = liquid ? sum / N : N / invSum;
   const gasQ = new Array<number>(N);
   for (let k = 0; k < N; k++) gasQ[k] = -march.Q[k] - hA[k] * (TTarget - TBulk);
-  return { gasQ, TDraw: march.TOut, TTarget, lo, hi };
+  // What leaves is the stream, and as much of the shell's own as it is losing
+  const TDraw = stored > 0 ? march.TOut.map(T => T + stored * (TBulk - T)) : march.TOut;
+  return { gasQ, TDraw, TTarget, lo, hi };
 }
 
 /** Heat the shell gas gives each metal zone of one bundle (W, positive = gas
@@ -1083,7 +1099,7 @@ function shellGasProps(shell: FlowNode): VaporFluidProps {
     throw new Error(`[OTSG] shell '${shell.id}' is full of liquid water ` +
       `(${shell.fluid.mass.toFixed(1)} kg in ${shell.volume.toFixed(2)} m3 at ` +
       `${(shell.fluid.temperature - 273.15).toFixed(0)} C). The once-through bundle models gas ` +
-      `(or steam) on its shell side only; liquid on the shell side is not supported.`);
+      `(or steam), or a liquid that is not water, on its shell side; water there is not supported.`);
   }
   const props = vaporPropsFor(shell);
   if (!(props.nSteam + props.nNcg > 0)) {
@@ -1091,6 +1107,71 @@ function shellGasProps(shell: FlowNode): VaporFluidProps {
       `on the shell side of the tubes to exchange heat with.`);
   }
   return props;
+}
+
+/** Salt or metal round the tubes, with or without cover gas over it. */
+const isLiquidShell = (shell: FlowNode): boolean => coolantOf(shell) !== WATER && shell.fluid.phase !== 'vapor';
+
+/** J/kg-K of the shell's stream. */
+const shellHeatPerDegree = (shell: FlowNode): number => isLiquidShell(shell)
+  ? coolantOf(shell).liquidHeatPerDegree(shell.fluid.temperature) : shellGasProps(shell).cpMass;
+
+/**
+ * The film at tubes at `TWall` from `from` to `to` m up the shell. Salt or
+ * metal wets them up to its level and its cover gas, standing, has the rest;
+ * where the two heights are one (the nozzles give no axis) every stretch is as
+ * wet as the shell is full.
+ */
+function shellFilmAt(shell: FlowNode, throughput: number, TWall: number, from: number, to: number): number {
+  if (!isLiquidShell(shell)) return shellFilmCoefficient(shell, throughput, shellGasProps(shell), TWall);
+  const full = liquidVolumeFraction(shell);
+  const wet = full >= 1 || !(to > from) ? full
+    : Math.max(0, Math.min(1, (levelOf(shell, full * shell.volume) - from) / (to - from)));
+  return (wet > 0 ? wet * liquidShellFilm(shell, throughput, TWall) : 0)
+    + (wet < 1 ? (1 - wet) * shellFilmCoefficient(shell, 0, shellGasProps(shell), TWall) : 0);
+}
+
+/**
+ * shellFilmCoefficient for salt or metal: the same bank and the same sum of
+ * forced and free convection, with the liquid's own properties. Across a bank
+ * a metal goes by its own law (metalBankNusselt), and along the tubes both go
+ * by the one for passages (forcedNusselt).
+ */
+function liquidShellFilm(shell: FlowNode, throughput: number, TWall: number): number {
+  const bundle = shell.shellBundle;
+  if (!bundle) throw new Error(`[OTSG] shell '${shell.id}' carries no bundle geometry (shellBundle).`);
+  const { rho, mu, k, cp, Pr, beta } = liquidPropsFor(shell);
+  const atWall = mu / coolantOf(shell).liquidViscosity(Math.max(coolantOf(shell).freezes, TWall));
+  const buoyancy = Math.abs(beta * (TWall - shell.fluid.temperature));
+  let forced: number, free: number;
+  if (bundle.flow === 'cross') {
+    const { l, Re, psi } = bankStream(bundle, throughput, mu);
+    forced = isLiquidMetal(Pr)
+      ? metalBankNusselt(throughput * bundle.tubeOD / (bundle.faceArea * (1 - 1 / bundle.pitchRatio) * mu) * Pr) * k / bundle.tubeOD
+      : bankNusselt(Re, Pr, psi) * Math.pow(atWall, 0.11) * k / l;
+    free = naturalConvectionCoeff(buoyancy, rho, mu, k, cp, l);
+  } else {
+    const D = shell.hydraulicDiameter;
+    forced = forcedNusselt(throughput * D / (shell.flowArea * mu), Pr, atWall) * k / D;
+    free = naturalConvectionCoeff(buoyancy, rho, mu, k, cp, shell.height!);
+  }
+  const clean = Math.cbrt(forced ** 3 + free ** 3);
+  return bundle.fouling && clean > 0 ? 1 / (1 / clean + bundle.fouling) : clean;
+}
+
+/** A stream across a bank: the length it runs over each tube, and its Reynolds number on that. */
+function bankStream(
+  bundle: { tubeOD: number; pitchRatio: number; faceArea: number }, throughput: number, mu: number,
+): { l: number; psi: number; Re: number } {
+  const l = 0.5 * Math.PI * bundle.tubeOD, psi = 1 - Math.PI / (4 * bundle.pitchRatio);
+  return { l, psi, Re: throughput * l / (bundle.faceArea * psi * mu) };
+}
+
+/** Gnielinski's in-line bank at equal pitches (shellFilmCoefficient). */
+function bankNusselt(Re: number, Pr: number, psi: number): number {
+  const prThird = Math.cbrt(Pr);
+  const row = 0.3 + Math.hypot(0.664 * Math.sqrt(Re) * prThird, 0.037 * Math.pow(Re, 0.8) * prThird);
+  return (1 + 0.7 * 0.7 / (Math.pow(psi, 1.5) * 1.7 * 1.7)) * row;
 }
 
 /**
@@ -1148,13 +1229,8 @@ export function shellFilmCoefficient(
   const buoyancy = (TWall - TGas) / (0.5 * (TWall + TGas));
   let hForced: number, hFree: number;
   if (bundle.flow === 'cross') {
-    const l = 0.5 * Math.PI * bundle.tubeOD;
-    const psi = 1 - Math.PI / (4 * bundle.pitchRatio);
-    const Re = throughput * l / (bundle.faceArea * psi * mu);
-    const prThird = Math.cbrt(Pr);
-    const NuRow = 0.3 + Math.hypot(0.664 * Math.sqrt(Re) * prThird, 0.037 * Math.pow(Re, 0.8) * prThird);
-    const arrangement = 1 + 0.7 * 0.7 / (Math.pow(psi, 1.5) * 1.7 * 1.7);
-    hForced = arrangement * NuRow * k / l;
+    const { l, Re, psi } = bankStream(bundle, throughput, mu);
+    hForced = bankNusselt(Re, Pr, psi) * k / l;
     hFree = naturalConvectionCoeff(buoyancy, rho, mu, k, cpMass, l);
   } else {
     const D = shell.hydraulicDiameter;
@@ -1187,14 +1263,15 @@ export function shellFilmCoefficient(
 /** shellFilmCoefficient at the shell's present flow (W/m2-K). */
 export function otsgGasFilmCoefficient(
   shell: FlowNode, state: SimulationState, TWall: number,
-  props: VaporFluidProps = shellGasProps(shell),
+  props?: VaporFluidProps,
 ): number {
-  return shellFilmCoefficient(shell, otsgShellThroughput(shell, state), props, TWall);
+  const throughput = otsgShellThroughput(shell, state);
+  return props ? shellFilmCoefficient(shell, throughput, props, TWall) : shellFilmAt(shell, throughput, TWall, 0, 0);
 }
 
 /** Gas capacity rate mdot*cp through the shell (W/K). */
 export function otsgGasMcp(shell: FlowNode, state: SimulationState): number {
-  return otsgShellThroughput(shell, state) * shellGasProps(shell).cpMass;
+  return otsgShellThroughput(shell, state) * shellHeatPerDegree(shell);
 }
 
 function otsgShellThroughput(shell: FlowNode, state: SimulationState): number {

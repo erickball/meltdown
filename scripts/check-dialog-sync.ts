@@ -16,12 +16,12 @@ import { saturationTemperature } from '../src/simulation/water-properties';
 import { PlantState, turbineExtractionSlots, extractionSlotField } from '../src/types';
 
 // Types the generic edit path (main.ts setComponentEditCallback ->
-// updateComponent) covers. Cores, controllers and switchyards go through
+// updateComponent) covers. Cores, the other controllers and switchyards go through
 // their own paths or need plant context, so they are not built here.
 const TYPES = [
-  'tank', 'reactor-vessel', 'pressurizer', 'separator', 'pipe', 'valve', 'check-valve', 'relief-valve',
+  'tank', 'reactor-vessel', 'pressurizer', 'separator', 'jet-pump', 'pipe', 'valve', 'check-valve', 'relief-valve',
   'porv', 'pump', 'heat-exchanger', 'condenser', 'turbine-generator',
-  'turbine-driven-pump', 'pool', 'building', 'recombiner',
+  'turbine-driven-pump', 'pool', 'building', 'recombiner', 'trip-logic',
   'bus', 'transformer', 'breaker', 'diesel-generator', 'battery',
   // Last: once a warehouse stands, every later part has to come out of it
   'warehouse',
@@ -69,6 +69,10 @@ function perturbOption(o: ComponentOption): any {
         { type: 'pump', design: 'pump-service-water-lp', count: 2 },
         { type: 'valve', count: 1 },
       ];
+    case 'tripConditions':
+      return [{ sensor: { kind: 'node-level', targetId: 'tank-1' }, below: 2 }, { sensor: { kind: 'reactor-power', targetId: '' }, above: 0.5, permissive: true }];
+    case 'tripActions':
+      return [{ kind: 'pump', id: 'pump-1', running: true, speed: 1 }];
     default: // text
       return `${o.default}-edited`;
   }
@@ -118,6 +122,8 @@ function perturbedProps(defKey: string): Record<string, any> {
   if (props.turbineType === 'gas') delete props.designInletPressure;
   // ...and so are a separator's barrels
   if (props.barrelDiameter !== undefined) props.units = 80;
+  // Jet pumps have to fit round their ring
+  if (props.ringDiameter !== undefined) { props.units = 6; props.ringDiameter = 20; }
   return props;
 }
 

@@ -1,4 +1,5 @@
 import { traceRating } from './trace-heating';
+import { checkRodBanks, corePoints, criticalPosition, holdPrecursors, regionMesh, rodCurve, rodsWorth, rodWorthCurve, shareOutPower, solveRegions, sourceDriven } from './operators/region-neutronics';
 import { EXCHANGER_ZONES } from './operators/sectioned-exchanger';
 import { startLayers } from './operators/vessel-layers';
 import { coolantById, WATER } from './coolant';
@@ -89,12 +90,14 @@ import { iceCondenserPortKind, iceCondenserSizes } from '../ice-condenser-geomet
 import {
   iceConvectionId, iceFaceConductance, iceLevelNodeId, iceNodeId, ICE_LATTICE_LOSS, ICE_LEVELS, ICE_MELTING_POINT, ICE_ROUGHNESS, ICE_SPECIFIC_HEAT,
 } from './operators/ice-bed';
+import { jetPumpAreas, jetPumpPortElevation, jetPumpPortKind, jetPumpVolume } from '../jet-pump-geometry';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
 import { PlantState, IceCondenserComponent, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
   PumpComponent, PipeComponent, HeatExchangerComponent, TurbineGeneratorComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight,
   COOLING_WATER_PUMP_RPM, DEFAULT_PUMP_MOTOR_ELEVATION, DEFAULT_PUMP_RPM, TURBINE_DRIVEN_PUMP_RPM,
   type CondenserComponent } from '../types';
 import { describeControllerSignal } from './operators/control-system';
+import { checkTripTargets, tripLogicState } from './trip-logic';
 import { reactorVolumes, barrelHeightFromGaps, coreCylinder, barrelBore } from '../reactor-geometry';
 import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxTubeZoneId, hxBundleIndexFromPortId,
   hxTubeLength, hxTubeInnerDiameter, helicalTubeBank, tubeBankMinFlowArea,
@@ -1147,34 +1150,38 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       // levels are split off first, so every later reference - thermal
       // wiring, neutronics, the reflector - sees the nodes it will use.
       const grid = coreGrid(component as any);
-      const start = nodalizedCoreStart(component, grid, plantState);
-      if ((component as any).fuelForm === 'pebbles') {
-        const whole = state.flowNodes.get(id);
-        splitCoreGasNodes(component as any, grid,
-          pebbleLevelPath(corePebbleGeometry(component), grid), state,
-          (component as any).coreBottomElevation ?? 0.5,
-          start && whole ? (level, volume) => createFluidState(start.gas[level],
-            startingPressure((component as any).fluid, NaN), 'vapor', 1, volume,
-            (component as any).initialNcg) : undefined);
-      } else if (!grid.single) {
-        const whole = state.flowNodes.get(id);
-        if (!isCoreBarrel || !whole) {
-          throw new Error(
-            `[Factory] Core '${id}' declares a ${grid.nLevels} x ${grid.nRings} grid, but only a core in a core ` +
-            `barrel can be divided: the lines into a ${component.type} do not know its levels.`);
+      const fill = (state: SimulationState, grid: CoreGrid, lattice?: LatticeParams, quiet = false): void => {
+        const start = nodalizedCoreStart(component, grid, plantState);
+        if ((component as any).fuelForm === 'pebbles') {
+          const whole = state.flowNodes.get(id);
+          splitCoreGasNodes(component as any, grid,
+            pebbleLevelPath(corePebbleGeometry(component), grid), state,
+            (component as any).coreBottomElevation ?? 0.5,
+            start && whole ? (level, volume) => createFluidState(start.gas[level],
+              startingPressure((component as any).fluid, NaN), 'vapor', 1, volume,
+              (component as any).initialNcg) : undefined);
+        } else if (!grid.single) {
+          const whole = state.flowNodes.get(id);
+          if (!isCoreBarrel || !whole) {
+            throw new Error(
+              `[Factory] Core '${id}' declares a ${grid.nLevels} x ${grid.nRings} grid, but only a core in a core ` +
+              `barrel can be divided: the lines into a ${component.type} do not know its levels.`);
+          }
+          splitCoreGasNodes(component as any, grid, rodLevelPath(id, coreRodGeometry(component), grid), state,
+            (component as any).coreBottomElevation ?? 0.5,
+            rodLevelFluid(whole, grid, a => start?.gas[a] ?? whole.fluid.temperature,
+              !startsShutDown(component as any) && coreFlowsUp(component, grid, plantState), (component as CoreBarrelComponent).inletTemperature));
         }
-        splitCoreGasNodes(component as any, grid, rodLevelPath(id, coreRodGeometry(component), grid), state,
-          (component as any).coreBottomElevation ?? 0.5,
-          rodLevelFluid(whole, grid, a => start?.gas[a] ?? whole.fluid.temperature,
-            !startsShutDown(component as any) && coreFlowsUp(component, grid, plantState)));
-      }
-      const thermalNodes = createThermalNodesFromCore(component, grid, start);
-      for (const node of thermalNodes) {
-        state.thermalNodes.set(node.id, node);
-      }
+        const thermalNodes = createThermalNodesFromCore(component, grid, start);
+        for (const node of thermalNodes) {
+          state.thermalNodes.set(node.id, node);
+        }
 
-      // Set up neutronics (thermal + flow nodes for this core exist by now)
-      state.neutronics = createNeutronicsFromCore(component, state);
+        // Set up neutronics (thermal + flow nodes for this core exist by now)
+        state.neutronics = createNeutronicsFromCore(component, state, lattice, quiet);
+      };
+      const settled = settledCore(component, grid, state, fill);
+      fill(state, settled.grid, settled.lattice);
 
       // Create convection connection from fuel to coolant
       // For core barrels, the coolant is the core barrel's own flow node
@@ -2335,6 +2342,25 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     }
   }
 
+  // What the lines into a core of several levels start with goes on up from
+  // level to level: none of them starts by filling
+  for (const component of plantState.components.values()) {
+    const grid = coreGrid(component as any);
+    if (!grid || grid.single) continue;
+    let through = 0;
+    for (let a = 0; a + 1 < grid.nLevels; a++) {
+      const level = grid.gasNodeIds[a], id = `flow-${level}-${grid.gasNodeIds[a + 1]}`;
+      const up = state.flowConnections.find(c => c.id === id);
+      if (!up) throw new Error(`[Factory] Core '${component.id}' has no line '${id}' between its levels`);
+      for (const c of state.flowConnections) {
+        if (c === up || (a > 0 && c.id === `flow-${grid.gasNodeIds[a - 1]}-${level}`)) continue;
+        if (c.toNodeId === level) through += c.massFlowRate;
+        if (c.fromNodeId === level) through -= c.massFlowRate;
+      }
+      up.massFlowRate = through;
+    }
+  }
+
   placeLinesOnBundles(plantState, state, connectionIds);
 
   for (const [id, component] of plantState.components) {
@@ -2365,6 +2391,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   //   'all'            - + all tanks, pipes, pumps, valves
   // Components with dedicated metal nodes (HX, crossVessel, cores) excluded.
   createWallThermalNodes(plantState, state);
+  insulateWalls(plantState, state);
 
   // Graphite reflectors. Runs after the wall pass because the reflector
   // radiates to the vessel wall node, which does not exist until then.
@@ -2542,7 +2569,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   for (const [id, component] of plantState.components) {
     if (component.type !== 'controller') continue;
     const ctlComp = component as any;
-    if (ctlComp.controllerType !== 'pid') continue; // scram handled at game level
+    if (ctlComp.controllerType !== 'pid') continue; // scram handled at game level, trip logic below
     const pid = ctlComp.pid;
     if (!pid || !pid.sensor || !pid.actuator || pid.setpoint === undefined) {
       throw new Error(
@@ -2629,6 +2656,14 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       `${pid.actuator.kind}(${pid.actuator.targetId}), ` +
       `setpoint=${describeControllerSignal(pid.setpoint)}`);
   }
+
+  // Trip logic, once everything it may watch or move is there
+  for (const [id, component] of plantState.components) {
+    if (component.type !== 'controller' || component.controllerType !== 'trip') continue;
+    const logic = tripLogicState(id, component.label || id, component.trip, state);
+    (state.components.trips ??= new Map()).set(id, logic);
+  }
+  for (const t of state.components.trips?.values() ?? []) checkTripTargets(state, t);
 
   // Add atmosphere node for LOCA scenarios
   state.flowNodes.set('atmosphere', createAtmosphereNode());
@@ -2844,6 +2879,8 @@ function tankContents(tank: PlantComponent, plantState: PlantState, room?: Build
     } else if (c.type === 'separator') {
       const D = c.barrelDiameter + 2 * (componentWall(c, c.pressureRating)?.thickness ?? 0);
       height = c.height; area = c.units * Math.PI * D * D / 4;
+    } else if (c.type === 'jetPump') {
+      height = c.height; area = jetPumpVolume(c) / c.height;
     } else continue;
     const base = (c.elevation ?? 0) - (tank.elevation ?? 0);
     const bottom = Math.max(0, base), top = Math.min(tank.height, base + height);
@@ -2909,12 +2946,14 @@ function createFlowNodeFromComponent(
 
   switch (component.type) {
     case 'separator':
+    case 'jetPump':
     case 'tank': {
       const separator = component.type === 'separator' ? component : undefined;
+      const jet = component.type === 'jetPump' ? component : undefined, throats = jet && jetPumpAreas(jet);
       const tank = component as any;
       // Use stored volume if available (e.g., for reactor vessel regions),
       // otherwise calculate from dimensions (cylindrical approximation)
-      const volume = separator ? separatorVolume(separator) : tank.volume !== undefined
+      const volume = separator ? separatorVolume(separator) : jet ? jetPumpVolume(jet) : tank.volume !== undefined
         ? tank.volume
         : Math.PI * Math.pow(tank.width / 2, 2) * tank.height
           - contents.reduce((v, o) => v + o.crossSectionalArea * (o.topElevation - o.bottomElevation), 0);
@@ -2975,11 +3014,17 @@ function createFlowNodeFromComponent(
         label: component.label || 'Tank',
         fluid,
         volume,
-        hydraulicDiameter: separator?.barrelDiameter ?? Math.min(tank.width, tank.height),
-        flowArea: separator ? separatorFlowArea(separator) : tank.width * (tank.width || 1),
+        hydraulicDiameter: separator?.barrelDiameter ?? jet?.outletDiameter ?? Math.min(tank.width, tank.height),
+        flowArea: separator ? separatorFlowArea(separator) : jet ? volume / jet.height : tank.width * (tank.width || 1),
         height: tank.height,
         elevation,
         ...(contents.length > 0 ? { internalObstructions: contents } : {}),
+        ...(jet ? {
+          jetPump: {
+            nozzleArea: throats!.nozzle, throatArea: throats!.throat,
+            nozzleLoss: jet.nozzleLoss, suctionLoss: jet.suctionLoss, diffuserLoss: jet.diffuserLoss,
+          },
+        } : {}),
         ...(separator ? {
           swirl: {
             units: separator.units, diameter: separator.barrelDiameter,
@@ -4350,7 +4395,8 @@ function coolantSharesOf(component: PlantComponent): number[] | undefined {
  * @param state - simulation state built so far (coolant flow node and fuel
  *   thermal node for this core must already exist)
  */
-function createNeutronicsFromCore(component: PlantComponent, state?: SimulationState): NeutronicsState {
+function createNeutronicsFromCore(component: PlantComponent, state?: SimulationState, lattice?: LatticeParams, quiet = false): NeutronicsState {
+  const console = quiet ? { log: () => {}, warn: () => {} } : globalThis.console;
   const vessel = component as any;
 
   // Rated thermal power: construction stores the user's setting as
@@ -4384,6 +4430,9 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   let latticeParams: LatticeParams | null = null;
   let poisonWorth = 0;
   let excessReactivity = vessel.excessReactivity ?? 0;
+  const grid = coreGrid(component as any);
+  /** A core worked out in parts, as it is before its poison is sized and its rods placed. */
+  let parts: NeutronicsState | undefined, rodsOut: number | undefined;
 
   const isPebbleBed = vessel.fuelForm === 'pebbles';
   const hasExplicitCoeffs =
@@ -4418,11 +4467,44 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
       refCoolantTemp: coreCoolant?.temperature,
       reflectorThickness: vessel.reflectorThickness ?? 0,
     };
+    if (lattice) latticeParams = lattice;
     derivedCoeffs = deriveNeutronics(latticeParams);
 
-    // Control rod worth from the number of rod banks, each so many absorber
-    // rods in the same cell as everything else (see BANK in lattice.ts).
-    if (vessel.controlRodWorth === undefined) {
+    // Cut into levels and rings, each is as it is, unless the design states
+    // where its power is made or what its feedbacks come to.
+    if (!grid.single && !hasExplicitCoeffs && vessel.powerShape === undefined) {
+      if (!state) throw new Error(`[Factory] Core '${component.id}' is in parts, and there is no plant yet to read them from`);
+      const banks = checkRodBanks(vessel.rodBanks, grid.nRings, component.id);
+      const made: NeutronicsState = {
+        coreId: component.id, latticeParams, poisonWorth: 0, nominalPower, controlRodWorth, controlRodPosition: 1,
+        promptNeutronLifetime: vessel.promptNeutronLifetime ?? derivedCoeffs.promptNeutronLifetime,
+        delayedNeutronFraction: derivedCoeffs.delayedNeutronFraction, precursorDecayConstant: derivedCoeffs.precursorDecayConstant,
+        coolantNodeIds: [...grid.gasNodeIds], ...(isPebbleBed ? {} : { coolantShares: coolantSharesOf(component) }),
+        ...(isPebbleBed ? { moderatorNodeIds: coreCells(grid).map(c => c.matrixNodeId) } : {}), ...solidModeratorFeedback(component, state),
+        regions: {
+          levelBounds: grid.levelBounds, ringBounds: grid.ringBounds,
+          cells: coreCells(grid).map(c => ({ fuel: c.fuelNodeId, ...(isPebbleBed ? { moderator: c.matrixNodeId } : {}), coolant: c.gasNodeId })),
+          fuel: coreCells(grid).map((_, c, all) => all.map((_, d) => c === d ? 1 : 0)),
+          banks: banks.map(b => ({ ...b, stuckAt: undefined })),
+          rods: vessel.controlRodCount ?? 4,
+          worthCurve: [], precursors: [],
+        },
+      } as unknown as NeutronicsState;
+      made.regions!.precursors = corePoints(regionMesh(made)).map(() => 0);
+      if (vessel.controlRodWorth !== undefined) made.regions!.rods = rodsWorth(made, state, vessel.controlRodWorth);
+      const out = rodsOut = solveRegions(made, state, Infinity).rho;
+      controlRodWorth = out - solveRegions({ ...made, controlRodPosition: 0 }, state, Infinity).rho;
+      // Sized for rods that all move; what has stuck is then stuck
+      made.regions!.banks = banks;
+      made.regions!.worthCurve = rodWorthCurve(made, state, out);
+      parts = made;
+      console.log(`[Factory] Core '${component.id}' is worked out in ${grid.nLevels} levels by ${grid.nRings} rings: its rods, in ${made.regions!.banks.length} bank(s), are worth ${(controlRodWorth * 1e5).toFixed(0)} pcm`);
+    } else if (vessel.rodBanks) {
+      throw new Error(`[Factory] Core '${component.id}' says where its rod banks are, which takes a core cut into levels or rings (axialNodes, radialRings), ` +
+        `with neither its power shape nor its feedback coefficients stated`);
+    } else if (vessel.controlRodWorth === undefined) {
+      // Control rod worth from the number of rod banks, each so many absorber
+      // rods in the same cell as everything else (see BANK in lattice.ts).
       const rodBanks = vessel.controlRodCount ?? 4;
       controlRodWorth = deriveControlRodWorth(latticeParams, rodBanks);
       console.log(
@@ -4449,7 +4531,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     //      to (rod worth - margin)
     // Poison cannot be negative; a design below its target keeps its raw
     // (possibly negative) excess and simply cannot go critical as built.
-    const rawExcess = derivedCoeffs.excessReactivity;
+    const rawExcess = rodsOut ?? derivedCoeffs.excessReactivity;
     if (vessel.burnablePoisonPcm !== undefined) {
       poisonWorth = Math.max(0, vessel.burnablePoisonPcm * 1e-5);
     } else if (vessel.excessReactivity !== undefined) {
@@ -4458,6 +4540,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
       poisonWorth = Math.max(0, rawExcess - (controlRodWorth - DEFAULT_SHUTDOWN_MARGIN));
     }
     excessReactivity = rawExcess - poisonWorth;
+    if (parts) parts.poisonWorth = poisonWorth;
     console.log(
       `[Factory] Core '${component.id}' lattice: k_eff=${derivedCoeffs.kEffRef.toFixed(3)} ` +
       `(mod ratio ${derivedCoeffs.moderationRatio.toFixed(2)}${derivedCoeffs.overModerated ? ', OVER-moderated' : ''}), ` +
@@ -4511,7 +4594,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     refCoolantTemp = coreCoolant.temperature;
     refCoolantDensity = coreCoolant.density;
     // Critical position: rho = excess - worth*(1 - pos) = 0
-    rodPosition = 1 - excessReactivity / controlRodWorth;
+    rodPosition = parts ? criticalRods(parts, state!, console) : 1 - excessReactivity / controlRodWorth;
     if (rodPosition < 0.05 || rodPosition > 0.95) {
       if (derivedCoeffs) {
         // Lattice-derived margin: a marginal/subcritical DESIGN is a valid
@@ -4579,7 +4662,6 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   // A nodalized core (core-grid.ts) feeds reactivity the mass-weighted mean
   // over its cells and distributes power across them, from the lists below.
   // `fuelNodeId` and `coolantNodeId` name its first cell and bottom level.
-  const grid = coreGrid(component as any);
   const cellLists = grid.single ? (isPebbleBed ? { moderatorNodeIds: [grid.cells[0][0].matrixNodeId] } : {}) : {
     fuelNodeIds: coreCells(grid).map(c => c.fuelNodeId),
     // (round rods the moderator is the coolant)
@@ -4616,6 +4698,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     ...(state ? solidModeratorFeedback(component, state) : {}),
     latticeParams: latticeParams ?? undefined,
     poisonWorth: latticeParams ? poisonWorth : undefined,
+    ...(parts ? { regions: parts.regions } : {}),
     refFuelTemp,
     refCoolantTemp,
     refCoolantDensity,
@@ -4657,7 +4740,9 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   // rho = base - worth*(1 - pos) = 0 directly. Exact on both feedback
   // paths, boron included. initializeCritical (presets) already did its
   // own positioning above and takes precedence.
-  if (vessel.startCritical && !vessel.initializeCritical) {
+  if (parts && vessel.startCritical && !vessel.initializeCritical) {
+    neutronics.controlRodPosition = Math.max(0, Math.min(1, criticalRods(parts, state!, console)));
+  } else if (vessel.startCritical && !vessel.initializeCritical) {
     neutronics.controlRodPosition = 1;
     const base = computeReactivityComponents(neutronics, initInputs).total;
     let pos = 1 - base / controlRodWorth;
@@ -4683,7 +4768,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   // Evaluate the reactivity breakdown at the initial state with the SAME
   // function the rate operator uses, so the debug display shows real values
   // at t=0 and critical initialization starts at exactly rho = 0.
-  const init = computeReactivityComponents(neutronics, initInputs);
+  const init = parts ? regionStart(neutronics, state!) : computeReactivityComponents(neutronics, initInputs);
 
   // Shut down, the fission rate is the source multiplied: N = S Λ / -rho, with
   // the precursors in balance with it. With the rods set where the core is NOT
@@ -4693,11 +4778,18 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   if (startsShutDown(vessel)) {
     neutronics.power = 0;
     neutronics.decayHeatPools = DECAY_HEAT_GROUPS.map(g => g.fraction * (vessel.decayHeatPower ?? 0));
-    const rodsIn = init.total - controlRodWorth * rodPosition;
+    const rodsIn = parts ? solveRegions({ ...neutronics, controlRodPosition: 0 }, state!, Infinity).rho : init.total - controlRodWorth * rodPosition;
     const rho = init.total < 0 ? init.total : rodsIn < 0 ? rodsIn : -1;
     const N = normalizedNeutronSource(neutronics) * promptNeutronLifetime / -rho;
     neutronics.power = N * nominalPower;
     neutronics.precursorConcentration = delayedNeutronFraction * N / (precursorDecayConstant * promptNeutronLifetime);
+    if (parts) {
+      const S = normalizedNeutronSource(neutronics), at = { ...neutronics, controlRodPosition: init.total < 0 ? rodPosition : 0 };
+      const made = init.total < 0 || rodsIn < 0 ? sourceDriven(at, state!) : solveRegions(at, state!, Infinity).shape.map(x => x * S);
+      holdPrecursors(neutronics, made);
+      shareOutPower(neutronics, made);
+      neutronics.power = made.reduce((a, b) => a + b, 0) * promptNeutronLifetime * nominalPower;
+    }
     console.log(
       `[Factory] Core '${component.id}': starts shut down, rods ${(100 * rodPosition).toFixed(0)}% withdrawn, ` +
       `reactivity ${(init.total * 1e5).toFixed(0)} pcm, ${neutronics.power.toPrecision(3)} W of fission`);
@@ -4709,6 +4801,53 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   neutronics.reactivityBreakdown = init.breakdown;
 
   return neutronics;
+}
+
+/**
+ * How a core in parts starts: with its power where its neutrons put it, and every
+ * part as warm as that makes it. Each follows from the other, so it is filled on a
+ * copy of the plant, over and over, until they agree. The lattice is the one it was
+ * first filled with: only where its table is centred hangs on how warm that was.
+ */
+function settledCore(
+  component: PlantComponent, built: CoreGrid, state: SimulationState,
+  fill: (state: SimulationState, grid: CoreGrid, lattice?: LatticeParams, quiet?: boolean) => void,
+): { grid: CoreGrid; lattice?: LatticeParams } {
+  if (built.single || startsShutDown(component as any)) return { grid: built };
+  const flowNodes = structuredClone(state.flowNodes);
+  let grid = built, lattice: LatticeParams | undefined;
+  for (let round = 0; ; round++) {
+    const copy = { ...state, flowNodes: structuredClone(flowNodes), thermalNodes: new Map(state.thermalNodes), flowConnections: [...state.flowConnections] };
+    fill(copy, grid, lattice, true);
+    const n = copy.neutronics;
+    if (!n.regions) return { grid: built };
+    lattice = n.latticeParams;
+    const off = Math.max(...coreCells(grid).map(c => Math.abs(n.cellShares![c.fuelNodeId].power - c.powerFraction)));
+    if (off < 1e-4) return { grid, lattice };
+    if (round > 60) throw new Error(`[Factory] Core '${component.id}': its power and its temperatures do not settle (${off} of the power still moves)`);
+    // (half way: where it is made, it warms, and is made less)
+    grid = { ...grid, cells: grid.cells.map(row => row.map(c => ({ ...c, powerFraction: (c.powerFraction + n.cellShares![c.fuelNodeId].power) / 2 }))) };
+  }
+}
+
+/** The rod position a core in parts is critical at, or all out, or all in, if it is at none. */
+function criticalRods(n: NeutronicsState, state: SimulationState, console: Pick<Console, 'log' | 'warn'>): number {
+  const found = criticalPosition(n, state);
+  if (found.position !== undefined) {
+    console.log(`[Factory] Core '${n.coreId}': critical with its rods ${(100 * found.position).toFixed(1)}% withdrawn`);
+    return found.position;
+  }
+  console.warn(`[Factory] Core '${n.coreId}': cannot start critical - its reactivity is ${(found.out * 1e5).toFixed(0)} pcm with the rods all out and ` +
+    `${(found.in * 1e5).toFixed(0)} with them in: ` + (found.out < 0 ? 'subcritical even with rods fully out' : 'supercritical even with rods fully in'));
+  return found.out < 0 ? 1 : 0;
+}
+
+/** A core in parts at the power it starts at, in the shape it has with its rods where they are, and delayed neutrons to match. */
+function regionStart(n: NeutronicsState, state: SimulationState): Pick<ReturnType<typeof computeReactivityComponents>, 'total' | 'breakdown'> {
+  const { rho, shape } = solveRegions(n, state, Infinity), excess = n.excessReactivity!, controlRods = rodCurve(n.regions!.worthCurve, n.controlRodPosition).rho;
+  holdPrecursors(n, shape.map(x => x * n.power / n.nominalPower / n.promptNeutronLifetime));
+  shareOutPower(n, shape);
+  return { total: rho, breakdown: { excess, controlRods, doppler: 0, coolantTemp: 0, coolantDensity: 0, together: rho - excess - controlRods } };
 }
 
 /**
@@ -5799,7 +5938,7 @@ export function portNodeVolume(
   for (let before = 0; before < family.size;) {
     before = family.size;
     for (const [id, c] of all) {
-      if (c.type !== 'coreBarrel' && c.type !== 'heatExchanger' && c.type !== 'separator' && c.type !== 'iceCondenser') continue;
+      if (c.type !== 'coreBarrel' && c.type !== 'heatExchanger' && c.type !== 'separator' && c.type !== 'jetPump' && c.type !== 'iceCondenser') continue;
       const holder = c.containedBy;
       if (holder && family.has(holder) && (all.get(holder)!.type === 'building') === (c.type === 'iceCondenser')) family.add(id);
     }
@@ -6076,14 +6215,22 @@ function createFlowConnectionFromPlantConnection(
       : undefined;
   const fromSep = separatorEnd(fromComponent, connection.fromPortId);
   const toSep = separatorEnd(toComponent, connection.toPortId);
+  const jetEnd = (component: PlantComponent | undefined, portId: string) =>
+    component?.type === 'jetPump' ? { j: component, port: jetPumpPortKind(component.id, portId), areas: jetPumpAreas(component) } : undefined;
+  const fromJet = jetEnd(fromComponent, connection.fromPortId), toJet = jetEnd(toComponent, connection.toPortId);
+  const throatEnds = [fromJet, toJet].filter(e => e !== undefined && e.port !== 'discharge');
+  if (throatEnds.length > 1) {
+    throw new Error(`[Factory] '${fromComponent!.id}' and '${toComponent!.id}' are joined nozzle to nozzle: a line into one jet pump's ` +
+      `throat cannot come straight out of another's. Put a pipe between them.`);
+  }
   // A nodalized core's port heights are stated from the barrel's floor; the
   // level the port opens into counts from its own
   const inLevel = (component: PlantComponent | undefined, nodeId: string, local: number | undefined) =>
     component?.type === 'coreBarrel' && nodeId !== component.id && local !== undefined
       ? local - coreLevelBase(state, component.id, nodeId) : local;
-  const localFrom = fromSep?.elevation ??
+  const localFrom = fromSep?.elevation ?? (fromJet && jetPumpPortElevation(fromJet.j, fromJet.port)) ??
     inLevel(fromComponent, fromNodeId, localElevationOf(fromComponent, connection.fromElevation, fromNodeId));
-  const localTo = toSep?.elevation ??
+  const localTo = toSep?.elevation ?? (toJet && jetPumpPortElevation(toJet.j, toJet.port)) ??
     inLevel(toComponent, toNodeId, localElevationOf(toComponent, connection.toElevation, toNodeId));
   const pointOf = (
     component: PlantComponent | undefined,
@@ -6209,7 +6356,9 @@ function createFlowConnectionFromPlantConnection(
 
   // The vanes and the pick-off ring are charged on the line into the
   // separator, on that line's own area
-  let resistanceCoeff = connection.resistanceCoeff ?? DEFAULT_FORM_LOSS;
+  // (a jet pump states the loss of its own suction, and nothing stands before it)
+  const suction = throatEnds.some(e => e!.port === 'suction');
+  let resistanceCoeff = connection.resistanceCoeff ?? (suction ? 0 : DEFAULT_FORM_LOSS);
   for (const e of [fromSep, toSep]) {
     if (e?.port === 'inlet') resistanceCoeff += e.s.lossCoefficient * (flowArea / separatorFlowArea(e.s)) ** 2;
   }
@@ -6274,6 +6423,7 @@ function createFlowConnectionFromPlantConnection(
     // start before the hydraulics classify the lines.
     currentFlowPhase: connection.initialFlowPhase,
     inertance: length / flowArea,
+    ...(throatEnds.length > 0 ? { jetStream: throatEnds[0]!.port as 'drive' | 'suction' } : {}),
   };
 }
 
@@ -6956,6 +7106,22 @@ function standingIn(
   return { tubeBottomElevation: bottom - room.elevation, tubeHeight: height };
 }
 
+/** What a component's insulation puts between its outer faces and the room, W/m-K: metal or fibre, hot, with its joints. */
+const INSULATION_CONDUCTIVITY = 0.06;
+
+/** Lag the outside of every component that says it is lagged. */
+function insulateWalls(plantState: PlantState, state: SimulationState): void {
+  for (const [id, component] of plantState.components) {
+    const thickness = component.insulationThickness ?? 0;
+    if (thickness === 0) continue;
+    if (!(thickness > 0)) throw new Error(`[Factory] '${id}': insulationThickness is ${thickness} m`);
+    const faces = state.convectionConnections.filter(c => c.id.endsWith('-outer') && state.thermalNodes.has(c.thermalNodeId)
+      && ['wall', 'shell-wall', 'head', 'lowerhead'].some(part => c.id === `convection-${id}-${part}-outer`));
+    if (faces.length === 0) console.warn(`[Factory] '${id}' is insulated, but has no wall for the insulation to go on`);
+    for (const c of faces) c.seriesResistance = (c.seriesResistance ?? 0) + thickness / INSULATION_CONDUCTIVITY;
+  }
+}
+
 function createWallThermalNodes(plantState: PlantState, state: SimulationState): void {
   const policy = wallNodePolicy();
   if (policy === 'none') return;
@@ -7263,6 +7429,14 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         if (policy === 'thick' && thickness <= thickMin) continue;
         faceDiameter = component.barrelDiameter;
         area = component.units * Math.PI * component.barrelDiameter * component.height;
+        break;
+      }
+      case 'jetPump': {
+        if (policy === 'rpv-bui') continue;
+        thickness = wallOf(id, component)?.thickness ?? 0;
+        if (policy === 'thick' && thickness <= thickMin) continue;
+        faceDiameter = component.outletDiameter;
+        area = 4 * jetPumpVolume(component) / component.outletDiameter;
         break;
       }
       case 'pump':
@@ -9236,7 +9410,7 @@ function initializeBurstStates(
           wallThickness: wall.thickness,
           wallInnerDiameter: wall.innerDiameter,
           wallLength: wall.length,
-          wallIsVertical: component.type === 'tank' || component.type === 'separator' || component.type === 'vessel' ||
+          wallIsVertical: component.type === 'tank' || component.type === 'separator' || component.type === 'jetPump' || component.type === 'vessel' ||
             component.type === 'reactorVessel' || component.type === 'coreBarrel',
         } : tornShell),
       };

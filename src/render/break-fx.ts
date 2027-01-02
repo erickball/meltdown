@@ -93,6 +93,8 @@ export interface BreakMark {
   speed: number;
   /** Whether what is coming out is liquid (a jet) or gas (a plume). */
   liquid: boolean;
+  /** Of a liquid that is not water. */
+  color?: RGB;
   seed: number;
   /** The space it comes out into; absent in the open. */
   room?: ScreenRoom;
@@ -218,6 +220,8 @@ export interface BreakDischarge {
   area: number;
   /** Whether what is coming out is liquid (a jet) or gas (a plume). */
   liquid: boolean;
+  /** Of a liquid that is not water. */
+  color?: RGB;
   /** Plan bearing the break faces, radians (0 = east, pi/2 = north). */
   bearing: number;
   /**
@@ -265,7 +269,8 @@ export function breakDischarge(bs: BurstState, simState: SimulationState): Break
       opening = { lo, hi, wet, at, nodeHeight: H, nodeBase: node.elevation ?? 0 };
     }
   }
-  return { into: conn?.toNodeId, flow, speed, area: conn?.flowArea ?? 0, liquid, bearing: conn?.breakDirection ?? 0, opening };
+  const color = node && liquid ? plainLiquidColor(node.fluid) ?? undefined : undefined;
+  return { into: conn?.toNodeId, flow, speed, area: conn?.flowArea ?? 0, liquid, color, bearing: conn?.breakDirection ?? 0, opening };
 }
 
 /**
@@ -320,7 +325,7 @@ export function collectBreaks(
     const drawn = boundsFor(component);
     if (!drawn || !(drawn.w > 0) || !(drawn.h > 0)) continue;
 
-    const { into, flow, speed, liquid, bearing, opening } = breakDischarge(bs, simState);
+    const { into, flow, speed, liquid, color, bearing, opening } = breakDischarge(bs, simState);
     const band = opening && drawnBand(component, opening, plantState);
     const angle = screenAngle(component, bearing);
     const frame = frameFor?.(component) ?? null;
@@ -338,6 +343,7 @@ export function collectBreaks(
       flow,
       speed,
       liquid,
+      color,
       seed: bs.breakSizeSeed,
       room: (into !== undefined && rooms?.roomFor(into, component, anchor)) || undefined,
     });
@@ -504,7 +510,7 @@ export function drawBreaks(
 ): void {
   for (const m of marks) {
     drawCrack(ctx, m.anchor, m.seed);
-    if (m.flow > 0) drawSpray(ctx, m.anchor, m.flow, m.speed, m.liquid, m.seed, timeMs, m.room);
+    if (m.flow > 0) drawSpray(ctx, m.anchor, m.flow, m.speed, m.liquid, m.seed, timeMs, m.room, m.color);
   }
 }
 

@@ -87,34 +87,50 @@ export function fallingMeltHeat(melt: ThermalNode, node: FlowNode, depth: number
 
 /** How big the drops are (m) and how fast they fall through the water (m/s). */
 export function meltDrop(melt: ThermalNode, node: FlowNode): { diameter: number; speed: number } {
-  const g = 9.81, rhoW = saturatedLiquidDensity(node.fluid.temperature), lighter = meltDensity(melt) - rhoW;
-  const diameter = Math.sqrt(9 * DROP_DRAG * MELT_SURFACE_TENSION / (g * lighter));
+  return dropIn(meltDensity(melt), MELT_SURFACE_TENSION, node);
+}
+
+function dropIn(density: number, tension: number, node: FlowNode): { diameter: number; speed: number } {
+  const g = 9.81, rhoW = saturatedLiquidDensity(node.fluid.temperature), lighter = density - rhoW;
+  const diameter = Math.sqrt(9 * DROP_DRAG * tension / (g * lighter));
   return { diameter, speed: Math.sqrt(4 * g * lighter * diameter / (3 * DROP_DRAG * rhoW)) };
 }
 
 /** The same, and how hot the drops still are at that depth (K). Solid pieces are as big as they are (`piece`, m). */
 export function fallingMelt(melt: ThermalNode, node: FlowNode, depth: number, piece?: number): { heat: number; temperature: number } {
+  const drop = { ...melt };
+  return fallingDrops(melt.temperature, {
+    density: meltDensity(melt), tension: MELT_SURFACE_TENSION,
+    content: T => { drop.temperature = T; return solidHeatContent(drop); },
+  }, node, depth, piece);
+}
+
+/** Any hot liquid doing so: its density, surface tension, and J/kg it holds at a temperature. */
+export function fallingDrops(
+  temperature: number, liquid: { density: number; tension: number; content(T: number): number },
+  node: FlowNode, depth: number, piece?: number,
+): { heat: number; temperature: number } {
   const Tw = node.fluid.temperature;
-  if (!(depth > 0) || !(melt.temperature > Tw)) return { heat: 0, temperature: melt.temperature };
+  if (!(depth > 0) || !(temperature > Tw)) return { heat: 0, temperature };
   requireWater(node, 'melt falling through liquid');
-  const drops = meltDrop(melt, node), d = piece ?? drops.diameter, speed = drops.speed * Math.sqrt(d / drops.diameter);
+  const drops = dropIn(liquid.density, liquid.tension, node), d = piece ?? drops.diameter, speed = drops.speed * Math.sqrt(d / drops.diameter);
   let left = depth / speed;
   // Cool it in small steps until it has reached the floor
-  const drop = { ...melt }, start = solidHeatContent(melt);
-  let held = start;
-  const step = (melt.temperature - Tw) / 100;
+  const start = liquid.content(temperature);
+  let held = start, T = temperature;
+  const step = (temperature - Tw) / 100;
   for (let i = 0; i < 99; i++) {
-    const h = boilingCurve(Tw, node.fluid.pressure, drop.temperature, d).h_phaseChange;
-    const flux = h * (drop.temperature - Tw);
-    drop.temperature -= step;
-    const next = solidHeatContent(drop);
-    const time = (held - next) * meltDensity(melt) * d / (6 * flux);
-    if (!(time > 0)) throw new Error(`[CoriumRelocation] melt from ${melt.id} takes ${time} s to cool to ${drop.temperature} K in water.`);
-    if (time >= left) return { heat: start - held + (held - next) * left / time, temperature: drop.temperature + step * (1 - left / time) };
+    const h = boilingCurve(Tw, node.fluid.pressure, T, d).h_phaseChange;
+    const flux = h * (T - Tw);
+    T -= step;
+    const next = liquid.content(T);
+    const time = (held - next) * liquid.density * d / (6 * flux);
+    if (!(time > 0)) throw new Error(`[CoriumRelocation] melt falling in '${node.id}' takes ${time} s to cool to ${T} K in water.`);
+    if (time >= left) return { heat: start - held + (held - next) * left / time, temperature: T + step * (1 - left / time) };
     left -= time;
     held = next;
   }
-  return { heat: start - held, temperature: drop.temperature };
+  return { heat: start - held, temperature: T };
 }
 
 /** Where molten zirconium breaks out of the oxide on it (K; MELCOR's default). */

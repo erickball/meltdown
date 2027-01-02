@@ -22,6 +22,7 @@ import { coreCells, ringMidRadiusFraction, type CoreCell, type CoreGrid } from '
 import { coreLevelBase, rodBundlePassage, type LevelPath } from './core-cells';
 import { OXIDIZED_CLAD_EMISSIVITY } from './operators/rod-axial-heat';
 import { createFluidState } from './operators/heat-transfer';
+import { coolantOf } from './coolant';
 import type { SolidMaterial } from './solid-properties';
 
 export interface RodCoreGeometry {
@@ -45,9 +46,11 @@ export function rodLevelPath(coreId: string, geo: RodCoreGeometry, grid: CoreGri
  * What a level of a core starts with, from what the core as a whole was given.
  * It stands under the weight of the levels above it. Where the core boils, its
  * steam builds up from nothing to what the core was given, by the power below.
+ * If the water comes in colder than it boils (`inletTemperature`), the same
+ * heat has to warm it first, and the levels where it has not yet are liquid.
  */
 export function rodLevelFluid(
-  whole: FlowNode, grid: CoreGrid, temperature: (level: number) => number, rising: boolean,
+  whole: FlowNode, grid: CoreGrid, temperature: (level: number) => number, rising: boolean, inletTemperature?: number,
 ): (level: number, volume: number, top: number) => FlowNode['fluid'] {
   const f = whole.fluid, height = whole.height!, cells = (a: number) => grid.cells[a].reduce((s, c) => s + c.powerFraction, 0);
   return (level, volume, top) => {
@@ -58,7 +61,15 @@ export function rodLevelFluid(
     if (f.phase === 'two-phase' && rising && !f.ncg) {
       let below = 0;
       for (let a = 0; a < level; a++) below += cells(a);
-      return createFluidState(f.temperature, f.pressure, 'two-phase', f.quality * (below + cells(level)), volume);
+      const share = below + cells(level);
+      if (inletTemperature === undefined) return createFluidState(f.temperature, f.pressure, 'two-phase', f.quality * share, volume);
+      const coolant = coolantOf(whole);
+      const boiling = coolant.saturatedLiquidEnergy(f.temperature), cold = boiling - coolant.saturatedLiquidEnergy(inletTemperature);
+      if (!(cold >= 0)) throw new Error(`[Factory] Core '${whole.id}': water at ${inletTemperature} K comes into a core that boils at ${f.temperature} K`);
+      const heat = share * (cold + f.quality * coolant.heatOfVaporization(f.temperature)) - cold;
+      if (heat > 0) return createFluidState(f.temperature, f.pressure, 'two-phase', heat / coolant.heatOfVaporization(f.temperature), volume);
+      const warmed = inletTemperature + (f.temperature - inletTemperature) * (1 + heat / cold);
+      return createFluidState(warmed, f.pressure, 'liquid', 0, volume);
     }
     const part = volume / whole.volume;
     return {

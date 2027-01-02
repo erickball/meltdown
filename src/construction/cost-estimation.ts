@@ -795,12 +795,12 @@ export function estimateCoreCost(props: {
  * to its actuator (no channel redundancy).
  */
 export function estimateControllerCost(props: {
-  controllerType: 'scram' | 'pid';
+  controllerType: 'scram' | 'pid' | 'trip';
   nqa1: boolean;
 }): CostEstimate {
-  // RPS needs 4 redundant channels; a process control loop needs one
+  // RPS needs 4 redundant channels, what starts a safety system two divisions; a process control loop needs one
   const channelCost = 500000; // Per redundant channel
-  const numChannels = props.controllerType === 'scram' ? 4 : 1;
+  const numChannels = props.controllerType === 'scram' ? 4 : props.controllerType === 'trip' ? 2 : 1;
 
   // Logic cabinets
   const cabinetCost = 200000;
@@ -1307,6 +1307,9 @@ export function estimateComponentCost(
         nqa1,
       });
 
+    case 'trip-logic':
+      return estimateControllerCost({ controllerType: 'trip', nqa1 });
+
     case 'pid-controller':
       return estimateControllerCost({
         controllerType: 'pid',
@@ -1390,6 +1393,25 @@ export function estimateComponentCost(
         materialCost, fabricationCost, installationCost, subtotal, nqa1Premium,
         total: subtotal + nqa1Premium,
         breakdown: { 'Baskets and frames': steel, 'Insulated walls and doors': panels, 'Ice': ice },
+      };
+    }
+
+    case 'jet-pump': {
+      // Shop-made like a separator: twice the shells' steel for nozzles, beams and brackets
+      const wall = designWallThickness({
+        pressureBar: props.pressureRating, diameter: props.outletDiameter, measuredOn: 'inner', form: 'welded',
+        nqa1: props.nqa1 ?? true, material: props.material, label: props.label ?? 'jet pump',
+      });
+      const steelMass = 2 * props.units * Math.PI * props.outletDiameter * wall * props.height * STEEL_DENSITY;
+      const materialCost = steelMass * STEEL_PLATE_PRICE * alloyPriceFactor(props.material);
+      const fabricationCost = materialCost * FABRICATION_MULTIPLIERS.reactorVessel;
+      const installationCost = (materialCost + fabricationCost) * INSTALLATION_MULTIPLIERS.pressureVessel;
+      const subtotal = materialCost + fabricationCost + installationCost;
+      const nqa1Premium = nqa1 ? subtotal * (NQA1_MULTIPLIER - 1) : 0;
+      return {
+        materialCost, fabricationCost, installationCost, subtotal, nqa1Premium,
+        total: subtotal + nqa1Premium,
+        breakdown: { 'Nozzles, throats and diffusers': subtotal },
       };
     }
 
@@ -1508,7 +1530,7 @@ export function estimatePlantComponentCost(
     else if (component.valveType === 'relief') costType = 'relief-valve';
     else if (component.valveType === 'porv') costType = 'porv';
   } else if (component.type === 'controller') {
-    costType = component.controllerType === 'pid' ? 'pid-controller' : 'scram-controller';
+    costType = component.controllerType === 'trip' ? 'trip-logic' : component.controllerType === 'pid' ? 'pid-controller' : 'scram-controller';
   } else if (component.type === 'crossVessel') {
     costType = 'cross-vessel';
   } else if (component.type === 'coreBarrel') {
@@ -1606,7 +1628,7 @@ export function calculateTotalPlantCost(
 export function mapComponentTypeToDefinition(type: string, component?: Record<string, any>): string {
   // Special case: controller can be scram or pid
   if (type === 'controller' && component) {
-    return component.controllerType === 'pid' ? 'pid-controller' : 'scram-controller';
+    return component.controllerType === 'trip' ? 'trip-logic' : component.controllerType === 'pid' ? 'pid-controller' : 'scram-controller';
   }
 
   // Special case: vessel can be either pressurizer or core
@@ -1638,6 +1660,7 @@ export function mapComponentTypeToDefinition(type: string, component?: Record<st
     'fuelAssembly': 'core',
     'pool': 'pool',
     'iceCondenser': 'ice-condenser',
+    'jetPump': 'jet-pump',
     'coreBarrel': 'core', // Core barrel is part of reactor vessel cost
     'controller': 'scram-controller',
   };

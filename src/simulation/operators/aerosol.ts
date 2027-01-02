@@ -14,10 +14,20 @@
  *    holds most of the mass and little of the number. All of it is booked,
  *    class by class, to FlowNode.deposited, where plate-out has always gone,
  *    so aerosol that falls into a pool is held as deposited, not dissolved.
- *  - AGGLOMERATION takes the count down and leaves the mass alone. That one
- *    is integrated in closed form once per accepted step, not handed to the
- *    solver as a rate (AerosolSizeOperator below, and aerosol.ts/clumped):
- *    its timescale in a dense cloud is milliseconds.
+ *  - AGGLOMERATION takes the count down and leaves the mass alone.
+ *  - PHORESIS takes mass onto every wall the space is losing heat to, at a
+ *    rate set by how much heat and how much steam that wall is taking
+ *    (aerosol.ts, and coldWallFluxes in rate-operators.ts). In a containment
+ *    whose walls are condensing this is comparable to settling, and unlike
+ *    settling it barely depends on particle size, so it keeps working on the
+ *    submicron cloud that settling has no grip on.
+ *
+ * Both are integrated in closed form once per accepted step, not handed to the
+ * solver as rates: a dense cloud clumps in milliseconds, and a cloud in the last
+ * litre of gas over a full vessel is on the water in microseconds. As a rate,
+ * settling took the integrator's stages past zero and back, and their weighted
+ * sum left more than it started with: a refilled BWR core level holding a
+ * millionth of a mol came out of a 1 us step with 931 kg of aerosol, at 400 bar.
  *
  * Together they replace the flat 1.1 mm/s that stood here before, which was
  * the settling velocity of a 3 um particle and was applied to a containment
@@ -25,20 +35,12 @@
  * dense cloud coarsens in minutes and rains out, a thin one stays submicron
  * and hangs for hours, and a freshly released one starts at neither.
  *
- * PHORESIS takes mass onto every wall the space is losing heat to, at a
- *    rate set by how much heat and how much steam that wall is taking
- *    (aerosol.ts, and coldWallFluxes in rate-operators.ts). In a containment
- *    whose walls are condensing this is comparable to settling, and unlike
- *    settling it barely depends on particle size, so it keeps working on the
- *    submicron cloud that settling has no grip on.
- *
  * WHAT IS NOT HERE YET: sprays, pool scrubbing, turbulent deposition,
  * resuspension, and any dependence of a filter's efficiency on size.
  * Deposited aerosol stays deposited.
  */
-import type { SimulationState } from '../types';
-import type { ConstraintOperator, RateOperator, StateRates } from '../rk45-solver';
-import { createZeroRates } from '../rk45-solver';
+import type { ConvectionConnection, SimulationState } from '../types';
+import type { ConstraintOperator } from '../rk45-solver';
 import { emptyGasComposition, FP_CLASSES, GAS_PROPERTIES } from '../gas-properties';
 import { nodeGasVolume } from '../mixture-properties';
 import {
@@ -46,132 +48,24 @@ import {
   countMedianDiameter, hasParticles, meanFreePath, ncgMolecule, PARTICLES_PER_MOL,
   particleMass, seedAerosolCount, type WallFluxes,
 } from '../aerosol';
-import { coldWallFluxes, makeConvectionNodeProps, vaporPropsFor } from './rate-operators';
-import type { ConvectionConnection } from '../types';
-import type { ConvectionNodeProps } from './rate-operators';
-
-export class AerosolRateOperator implements RateOperator {
-  name = 'Aerosol';
-
-  computeRates(state: SimulationState): StateRates {
-    const rates = createZeroRates();
-    // The convection surfaces of each node, for the phoretic terms below.
-    // Built once, and only for the nodes that have a cloud to deposit, since
-    // re-running the wall correlations is the expensive half of this
-    // operator and most of a plant's surfaces face nothing airborne.
-    let walls: Map<string, ConvectionConnection[]> | undefined;
-    let cache: ConvectionNodeProps | undefined;
-
-    for (const [id, node] of state.flowNodes) {
-      if (node.isBoundary) continue; // the atmosphere is tracked as environmentalRelease
-      // In a vessel of two regions the aerosol that is airborne is the UPPER
-      // region's: what the lower one holds is in the water, and settling has
-      // nothing left to do to it. So the RATE is taken from that region's own
-      // inventory - but booked against the node's totals, like every other
-      // operator that touches gas, and NOT as a region delta (dUpper). The
-      // integrator clamps a species' removal to what the node started the
-      // step with and does not clamp a region delta, so in a violent
-      // transient the two disagree, the lower region comes out owing gas it
-      // does not have, and a level solve that has to forgive that collapses
-      // a region and moves water with it (solveLayers, ranOut). Each solve
-      // re-partitions the gas between the regions anyway, so a node-level
-      // loss lands where it belongs within the step.
-      const layers = node.layers;
-      const space = layers?.both?.upper ?? node;
-      const ncg = layers ? layers.upper.gas : node.fluid.ncg;
-      if (!ncg) continue;
-      const massKg = aerosolMass(ncg);
-      if (!(massKg > 0)) continue;
-      // FEWER THAN ONE PARTICLE IN THE SPACE IS NOT A CLOUD. The count is
-      // nine orders smaller than the mass it rides with, so at the bottom of
-      // the floating-point range - a node being emptied, where every species
-      // decays toward zero - it runs out first, and a mass divided by almost
-      // no particles reads back as millimetre "particles" falling at
-      // kilometres a second. Below one whole particle, or below one
-      // particle's worth of mass, there is nothing here to settle;
-      // AerosolSizeOperator gives such a space a size again between stages.
-      const count = ncg.AeroN;
-      if (!hasParticles(ncg) || !(massKg >= particleMass(AEROSOL_SOURCE_DIAMETER))) continue;
-      // No vapour space means nothing is airborne here: what is booked as gas
-      // is in the water, waiting for a pocket to open. It does not settle. (Nor
-      // in the speck a trace of gas squeezes open in a full node, which would
-      // empty onto the node's whole floor in microseconds.)
-      if (!layers && node.fluid.phase === 'liquid') continue;
-      const gasVolume = layers ? layers.at.upper.V : nodeGasVolume(node);
-      if (!(gasVolume > 0)) continue;
-
-      // The floor it falls onto is the node's own cross-section, whether what
-      // is below is the floor, the water, or the rest of the vessel
-      const height = node.height && node.height > 0 ? node.height : Math.cbrt(node.volume);
-      const props = vaporPropsFor(space);
-      if (!walls) {
-        walls = new Map();
-        cache = makeConvectionNodeProps(state);
-        for (const conn of state.convectionConnections) {
-          const at = walls.get(conn.flowNodeId);
-          if (at) at.push(conn); else walls.set(conn.flowNodeId, [conn]);
-        }
-      }
-      const surfaces = walls.get(id);
-      let wallFluxes: WallFluxes | undefined;
-      if (surfaces) {
-        const flux = coldWallFluxes(state, node, space, surfaces, cache!);
-        if (flux.sensible > 0 || flux.condensing > 0) {
-          const gas = props.nSteam + props.nNcg;
-          const molecule = ncgMolecule(ncg);
-          wallFluxes = {
-            sensible: flux.sensible, condensing: flux.condensing,
-            kGas: props.k, rhoGas: props.rho_g,
-            xNcg: gas > 0 ? props.nNcg / gas : 0,
-            mNcg: molecule.mass, sigmaNcg: molecule.diameter,
-          };
-        }
-      }
-      const r = aerosolRates(
-        massKg, count * PARTICLES_PER_MOL, gasVolume, node.volume / height,
-        space.fluid.temperature, space.fluid.pressure, props.mu, props.M, wallFluxes);
-
-      const nodeRates = rates.flowNodes.get(id) || { dMass: 0, dEnergy: 0 };
-      if (!nodeRates.dNcg) nodeRates.dNcg = emptyGasComposition();
-      // One cloud: every class leaves at the same fractional rate, which is
-      // the rate the shared size says the mass falls at.
-      if (!nodeRates.dDeposited) nodeRates.dDeposited = emptyGasComposition();
-      // AEROSOL THAT LEAVES TAKES ITS ENERGY WITH IT. The equation of state
-      // prices every mole in the composition as gas (solveMixtureState, over
-      // totalMoles), aerosol included - so moles taken out of it while the
-      // node's energy stays put leave the same energy in fewer moles and
-      // heat the node for nothing. At the rates settling alone reaches that
-      // is a slow drift; a condensing wall can take 5% of the cloud a
-      // second, and in a small node holding kilograms of aerosol it runs the
-      // temperature away. What goes out is what the release operator put in
-      // when it released those moles, n Cv T at the space's own temperature,
-      // and it goes nowhere: deposited aerosol is outside the node's
-      // thermodynamic books, which is where the surface it landed on is too.
-      let energyOut = 0;
-      for (const c of FP_CLASSES) {
-        const settled = ncg[c] * r.massLoss;
-        if (!(settled > 0)) continue;
-        nodeRates.dNcg[c] -= settled;
-        nodeRates.dDeposited[c] += settled;
-        energyOut += settled * GAS_PROPERTIES[c].cv;
-      }
-      const left = count * r.numberLoss;
-      nodeRates.dNcg.AeroN -= left;
-      energyOut += left * GAS_PROPERTIES.AeroN.cv;
-      nodeRates.dEnergy -= energyOut * space.fluid.temperature;
-      rates.flowNodes.set(id, nodeRates);
-    }
-
-    return rates;
-  }
-}
+import {
+  coldWallFluxes, makeConvectionNodeProps, vaporPropsFor, type ConvectionNodeProps,
+} from './rate-operators';
 
 /** kg of airborne aerosol above which losing its size is worth a word. */
 const WORTH_SAYING = 1e-6;
 
 /**
- * Once per accepted step: the clumping, and a size for any cloud that has
- * lost one.
+ * Once per accepted step: the settling, the clumping, and a size for any cloud
+ * that has lost one.
+ *
+ * SETTLING leaves the share exp(-rate dt) of the cloud airborne, at the rate the
+ * step found it with. FEWER THAN ONE PARTICLE IN THE SPACE IS NOT A CLOUD,
+ * though: the count is nine orders smaller than the mass it rides with, so as a
+ * node is emptied it runs out first, and a mass divided by almost no particles
+ * reads back as millimetre "particles" falling at kilometres a second. Nor does
+ * anything settle where there is no vapour space: what is booked as gas there is
+ * in the water, waiting for a pocket to open.
  *
  * CLUMPING is integrated here, in closed form over the step (aerosol.ts,
  * `clumped`), instead of as a rate the solver has to follow. It conserves
@@ -198,6 +92,13 @@ export class AerosolSizeOperator implements ConstraintOperator {
   private told = new Set<string>();
 
   applyConstraints(state: SimulationState, dt?: number): SimulationState {
+    // The convection surfaces of each node, for the phoretic terms below.
+    // Built once, and only for the nodes that have a cloud to deposit, since
+    // re-running the wall correlations is the expensive half of this
+    // operator and most of a plant's surfaces face nothing airborne.
+    let walls: Map<string, ConvectionConnection[]> | undefined;
+    let cache: ConvectionNodeProps | undefined;
+
     for (const [id, node] of state.flowNodes) {
       if (node.isBoundary) continue;
       // As in the rate operator, the cloud in a vessel of two regions is the
@@ -229,11 +130,74 @@ export class AerosolSizeOperator implements ConstraintOperator {
         continue;
       }
 
+      // (Nor does it in the speck a trace of gas squeezes open in a full node)
+      if (!layers && node.fluid.phase === 'liquid') continue;
       const gasVolume = layers ? layers.at.upper.V : nodeGasVolume(node);
       if (dt === undefined || !(dt > 0) || !(gasVolume > 0)) continue;
-      const particles = gas.AeroN * PARTICLES_PER_MOL;
-      const dg = countMedianDiameter(massKg, particles);
       const props = vaporPropsFor(space);
+      // (by its count, or by its mass)
+      const cloud = (): boolean => hasParticles(gas) && aerosolMass(gas) >= particleMass(AEROSOL_SOURCE_DIAMETER);
+      if (!cloud()) continue;
+      // The floor it falls onto is the node's own cross-section, whether what
+      // is below is the floor, the water, or the rest of the vessel
+      const height = node.height && node.height > 0 ? node.height : Math.cbrt(node.volume);
+      if (!walls) {
+        walls = new Map();
+        cache = makeConvectionNodeProps(state);
+        for (const conn of state.convectionConnections) {
+          const at = walls.get(conn.flowNodeId);
+          if (at) at.push(conn); else walls.set(conn.flowNodeId, [conn]);
+        }
+      }
+      const surfaces = walls.get(id);
+      let wallFluxes: WallFluxes | undefined;
+      if (surfaces) {
+        const flux = coldWallFluxes(state, node, space, surfaces, cache!);
+        if (flux.sensible > 0 || flux.condensing > 0) {
+          const moles = props.nSteam + props.nNcg;
+          const molecule = ncgMolecule(gas);
+          wallFluxes = {
+            sensible: flux.sensible, condensing: flux.condensing,
+            kGas: props.k, rhoGas: props.rho_g,
+            xNcg: moles > 0 ? props.nNcg / moles : 0,
+            mNcg: molecule.mass, sigmaNcg: molecule.diameter,
+          };
+        }
+      }
+      const r = aerosolRates(massKg, gas.AeroN * PARTICLES_PER_MOL, gasVolume, node.volume / height,
+        space.fluid.temperature, space.fluid.pressure, props.mu, props.M, wallFluxes);
+      // One cloud: every class leaves at the same fractional rate, which is
+      // the rate the shared size says the mass falls at.
+      const fallen = -Math.expm1(-r.massLoss * dt), fell = -gas.AeroN * Math.expm1(-r.numberLoss * dt);
+      if (!node.deposited) node.deposited = emptyGasComposition();
+      // AEROSOL THAT LEAVES TAKES ITS ENERGY WITH IT. The equation of state
+      // prices every mole in the composition as gas (solveMixtureState, over
+      // totalMoles), aerosol included - so moles taken out of it while the
+      // node's energy stays put leave the same energy in fewer moles and heat
+      // the node for nothing. At the rates settling alone reaches that is a
+      // slow drift; a condensing wall can take 5% of the cloud a second, and
+      // in a small node holding kilograms of aerosol it runs the temperature
+      // away. What goes out is what the release operator put in when it
+      // released those moles, n Cv T at the space's own temperature, and it
+      // goes nowhere: deposited aerosol is outside the node's thermodynamic
+      // books, as is the surface it landed on.
+      let energyOut = 0;
+      for (const c of FP_CLASSES) {
+        const settled = gas[c] * fallen;
+        gas[c] -= settled;
+        if (layers && node.fluid.ncg) node.fluid.ncg[c] -= settled;
+        node.deposited[c] += settled;
+        energyOut += settled * GAS_PROPERTIES[c].cv;
+      }
+      gas.AeroN -= fell;
+      if (layers && node.fluid.ncg) node.fluid.ncg.AeroN -= fell;
+      energyOut = (energyOut + fell * GAS_PROPERTIES.AeroN.cv) * space.fluid.temperature;
+      node.fluid.internalEnergy -= energyOut;
+      if (layers) layers.upper.U -= energyOut;
+      // (the mass goes before the count, and what is left then has no size to clump at)
+      if (!cloud()) continue;
+      const particles = gas.AeroN * PARTICLES_PER_MOL;
+      const dg = countMedianDiameter(aerosolMass(gas), particles);
       const lambda = meanFreePath(space.fluid.temperature, space.fluid.pressure, props.mu, props.M);
       const kernel = coagulationKernel(dg, lambda, props.mu, space.fluid.temperature);
       const left = clumped(particles / gasVolume, kernel, dt) * gasVolume / PARTICLES_PER_MOL;

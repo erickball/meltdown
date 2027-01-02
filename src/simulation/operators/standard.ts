@@ -3,6 +3,7 @@
  * The game and the tests both build their solver here, so what the tests show
  * is what the game does.
  */
+import { TripLogicOperator } from '../trip-logic';
 import { BuildingLeakOperator } from '../building-leakage';
 import { ExhaustFilterOperator } from '../building-exhaust';
 import { LiquidLimitsOperator } from './liquid-limits';
@@ -21,6 +22,7 @@ import { ExchangerProfileOperator } from './sectioned-exchanger';
 import { OtsgLedgerCheckOperator, OtsgPartitionConstraintOperator, OtsgRateOperator } from './otsg-operator';
 import { PathDiffusionRateOperator } from './path-diffusion';
 import { PebbleSpillRateOperator } from './pebble-spill';
+import { SpillBedRateOperator } from './spill-bed';
 import {
   ChokedFlowDisplayOperator, CladdingOxidationRateOperator, ConductionRateOperator,
   ConvectionRateOperator, FissionProductReleaseOperator, FlowDynamicsConstraintOperator,
@@ -29,7 +31,7 @@ import {
   TurbineCondenserRateOperator,
 } from './rate-operators';
 import { RodCollapseOperator } from './rod-collapse';
-import { AerosolRateOperator, AerosolSizeOperator } from './aerosol';
+import { AerosolSizeOperator } from './aerosol';
 import { CorePlateOperator } from './core-plate';
 import { ReleaseLogOperator } from '../release-log';
 import { SteelOxidationRateOperator } from './steel-oxidation';
@@ -59,10 +61,10 @@ export function addStandardOperators(solver: RK45Solver): void {
   solver.addRateOperator(new CoriumRelocationRateOperator()); // molten fuel/clad slumps to the lower head
   solver.addRateOperator(new McciRateOperator()); // ex-vessel corium attacks the concrete basemat
   solver.addRateOperator(new PebbleSpillRateOperator()); // pebbles drain out of a broken bed onto a heap
+  solver.addRateOperator(new SpillBedRateOperator()); // salt or metal on the floor cools
   solver.addRateOperator(new FuelPoolSpreadingRateOperator()); // spilled liquid fuel creeps over its floor
   solver.addRateOperator(new DiffusionFlameRateOperator()); // a fuel pool burning as a diffusion flame
   solver.addRateOperator(new FissionProductReleaseOperator()); // Overheated fuel releases Xe/CsI
-  solver.addRateOperator(new AerosolRateOperator()); // airborne aerosol settles out and clumps together
   solver.addRateOperator(new TurbineCondenserRateOperator());
 
   // Add pump speed rate operator (integrates pump ramp-up/coast-down)
@@ -80,7 +82,7 @@ export function addStandardOperators(solver: RK45Solver): void {
   solver.addConstraintOperator(new BurstCheckOperator()); // Check for component ruptures
   solver.addConstraintOperator(new RodCollapseOperator()); // fuel rods come down as rubble
   solver.addConstraintOperator(new CorePlateOperator()); // ...and through the plate they stood on
-  solver.addConstraintOperator(new AerosolSizeOperator()); // aerosol that lost its particle count gets one back
+  solver.addConstraintOperator(new AerosolSizeOperator()); // airborne aerosol settles out and clumps; a cloud that lost its particle count gets one back
   solver.addConstraintOperator(new ExhaustFilterOperator());
   solver.addConstraintOperator(new LiquidLimitsOperator());
   solver.addConstraintOperator(new BuildingLeakOperator()); // after BurstCheck: how hot the walls are
@@ -90,6 +92,7 @@ export function addStandardOperators(solver: RK45Solver): void {
   // Electrical network (postAccept): which loads have power. Ahead of the
   // control system so a cabinet that just lost its supply does not scan.
   solver.addConstraintOperator(new ElectricalOperator());
+  solver.addConstraintOperator(new TripLogicOperator()); // safety systems' starts and stops (postAccept)
   solver.addConstraintOperator(new ControlSystemOperator()); // Auto-tuned process controllers (finalOnly)
   solver.addConstraintOperator(new SurfaceWaterConstraintOperator());
   solver.addConstraintOperator(new ReleaseLogOperator()); // what left, when and from where (only when asked for)

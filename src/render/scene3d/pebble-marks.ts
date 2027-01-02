@@ -50,7 +50,7 @@ export function pebbleFlight(s: PebbleStream3D): number {
 }
 
 /** The nearest a heap of this radius can stand to (x, y) with its foot inside the walls; in the middle where it does not fit. */
-function standing(room: SprayRoom3D, x: number, y: number, radius: number): { x: number; y: number } {
+export function standing(room: SprayRoom3D, x: number, y: number, radius: number): { x: number; y: number } {
   const dx = x - room.x, dy = y - room.y, p = room.plan;
   if ('round' in p) {
     const d = Math.hypot(dx, dy), k = d > 0 ? Math.min(1, Math.max(0, p.round - radius) / d) : 0;

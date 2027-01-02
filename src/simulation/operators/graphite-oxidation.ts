@@ -94,7 +94,7 @@
  *    graphite has more internal surface per gram than medium-grain NBG-18.
  */
 
-import { coolantOf } from '../coolant';
+import { coolantOf, WATER } from '../coolant';
 import { SimulationState, FlowNode, ThermalNode } from '../types';
 import { nodeGasVolume } from '../mixture-properties';
 import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
@@ -125,7 +125,7 @@ import {
   speciesEnergy,
 } from '../gas-properties';
 import { nodeHeatCapacity, pieceFraction, nodeVaporViscosity } from './rate-operators';
-import { PEBBLE_BED_VOID_FRACTION, heapOxidantReachFraction } from './pebble-spill';
+import { PEBBLE_BED_VOID_FRACTION, heapOf, heapOxidantReachFraction } from './pebble-spill';
 import { nodeVaporDensity, steamSpecificEnergy } from './connection-hydraulics';
 
 const OXIDANTS: GraphiteOxidant[] = ['O2', 'H2O', 'CO2'];
@@ -220,6 +220,8 @@ export class GraphiteOxidationRateOperator implements RateOperator {
       const steamVaporMass = !coolantOf(gasNode).oxidises ? 0 : gasNode.fluid.mass *
         ((gasNode.fluid.quality ?? 0) - (gasNode.fluid.iceFraction ?? 0));
       const steamMoles = Math.max(0, steamVaporMass / 0.018015);
+      // Over salt or metal it is a gas among the others (crossing.ts)
+      const steamIsGas = coolantOf(gasNode) !== WATER;
 
       const nTotal = totalMoles(ncg) + steamMoles;
       const p_H2 = nTotal > 0 ? P * ((ncg.H2 ?? 0) / nTotal) : 0;
@@ -276,11 +278,15 @@ export class GraphiteOxidationRateOperator implements RateOperator {
       const diagCarbon = { O2: 0, H2O: 0, CO2: 0 } as Record<GraphiteOxidant, number>;
       const diagEta = { O2: 1, H2O: 1, CO2: 1 } as Record<GraphiteOxidant, number>;
       const f_CO = coFraction(T);
-      const reach = heapOxidantReachFraction(node, state);
+      // (A core standing in liquid meets gas over as much of itself as the gas
+      // takes of the room. Over the whole of it, the first trace of air in a
+      // core full to the brim is used up millions of times a second.)
+      const reach = heapOxidantReachFraction(node, state) *
+        (gasNode.fluid.phase === 'vapor' || heapOf(node, state) ? 1 : Math.min(1, volume / gasNode.volume));
       if (!(reach > 0)) continue;   // buried too deep for any oxidant to reach
 
       for (const oxidant of OXIDANTS) {
-        const moles = oxidant === 'H2O' ? steamMoles : (ncg[oxidant] ?? 0);
+        const moles = oxidant === 'H2O' && !steamIsGas ? steamMoles : (ncg[oxidant] ?? 0);
         if (moles <= 0 || volume <= 0) continue;
 
         // Bulk molar concentration of this oxidant (mol/m3). Using the
@@ -349,15 +355,15 @@ export class GraphiteOxidationRateOperator implements RateOperator {
             // Steam is water, not an NCG: it leaves the flow node's mass, and
             // a water mass rate has to carry its energy explicitly.
             const steamMassRate = oxidantMolRate * 0.018015;
-            gasRates.dMass -= steamMassRate;
+            if (steamIsGas) gasRates.dNcg.H2O -= oxidantMolRate; else gasRates.dMass -= steamMassRate;
             gasRates.dNcg.CO += carbonMolRate;
             gasRates.dNcg.H2 += carbonMolRate;
-            sensibleIn += steamMassRate * steamSpecificEnergy(gasNode);
+            sensibleIn += steamIsGas ? oxidantMolRate * speciesEnergy('H2O', T_gas) : steamMassRate * steamSpecificEnergy(gasNode);
             sensibleOut += carbonMolRate * (
               speciesEnergy('CO', T) + speciesEnergy('H2', T));
             productsAtGas += carbonMolRate * (
               speciesEnergy('CO', T_gas) + speciesEnergy('H2', T_gas));
-            steamUsed += steamMassRate;
+            if (!steamIsGas) steamUsed += steamMassRate;
             break;
           }
           case 'CO2':

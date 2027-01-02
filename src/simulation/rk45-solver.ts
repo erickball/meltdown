@@ -21,7 +21,7 @@ import { clearStarvedOxidant, feedStarvedMetal, planStarvedOxidant } from './ope
  * - Solver combines rates using RK45 and adjusts timestep based on error
  */
 
-import { SimulationState, type FlowNode, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease, NodeRateRecord, BoilingDuty } from './types';
+import { SimulationState, type FlowNode, type SpillBed, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease, NodeRateRecord, BoilingDuty } from './types';
 import { cloneSimulationState } from './solver';
 import { PressureSolver, type ClosureErrorDetail, type Misplaced } from './operators/pressure-solver';
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
@@ -29,6 +29,7 @@ import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as
 import { coolantOf, LiquidsMeet, type Coolant } from './coolant';
 import { nodeWaterSpecificEnergy, updateLineColumns } from './operators/connection-hydraulics';
 import { exchangeLegs } from './operators/exchange-flow';
+import { addSpill } from './operators/spill-bed';
 import { updatePhaseTraffic } from './operators/phase-traffic';
 import { addStuff, type Stuff } from './two-region';
 import { addReleaseBooks, type ReleaseBooks } from './release-log';
@@ -37,6 +38,10 @@ import { shareWithUpper } from './operators/vessel-layers';
 /** An error a constraint finds in a step. `allowance` is how many times
  *  closureTol it may be (one if not given). */
 export interface StepError { id: string; relative: number; allowance?: number }
+
+/** How far short of its predicted pressure a step may leave a node full of salt
+ *  or metal, as a share of what it had (measureClosureError's strain). */
+const STRAIN_ALLOWED = 0.5;
 
 /** What the kinetics' stepError answers under. */
 export const REACTOR_POWER = 'reactor power';
@@ -111,6 +116,8 @@ export interface NeutronicsRates {
   dPrecursorConcentration: number;   // 1/s - rate of precursor change
   dDecayHeatPools?: number[];        // W/s - rate of change per decay-heat group
   dControlRodPosition?: number;      // 1/s - rods being driven
+  /** By point of a core in regions, adding to dPrecursorConcentration. */
+  dPrecursors?: number[];
 }
 
 export interface PumpRates {
@@ -134,6 +141,8 @@ export interface StateRates {
   releaseBooks?: ReleaseBooks;
   // m³/s of water arriving on (or soaking into) the ground, per terrain basin
   surfaceWater?: Map<number, number>;
+  /** kg/s and W arriving on beds of spilled salt or metal (spill-bed.ts). */
+  spills?: Map<string, SpillBed>;
 }
 
 // ============================================================================
@@ -435,6 +444,8 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
       (_, i) => (aPools[i] ?? 0) + (bPools[i] ?? 0)
     );
   }
+  const aHeld = a.neutronics.dPrecursors, bHeld = b.neutronics.dPrecursors;
+  if (aHeld || bHeld) result.neutronics.dPrecursors = (aHeld ?? bHeld!).map((x, i) => x + (aHeld ? bHeld?.[i] ?? 0 : 0));
 
   // Combine pump rates
   const allPumpIds = new Set([...a.pumps.keys(), ...b.pumps.keys()]);
@@ -446,6 +457,7 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     });
   }
 
+  for (const from of [a, b]) for (const [id, s] of from.spills ?? []) addSpill(result, id, s);
   if (a.surfaceWater || b.surfaceWater) {
     result.surfaceWater = new Map(a.surfaceWater ?? []);
     for (const [basin, dV] of b.surfaceWater ?? []) {
@@ -577,6 +589,10 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     }
     for (let i = 0; i < src.length; i++) pools[i] = (pools[i] ?? 0) + src[i] * factor;
   }
+  if (source.neutronics.dPrecursors) {
+    const to = target.neutronics.dPrecursors ??= source.neutronics.dPrecursors.map(() => 0);
+    source.neutronics.dPrecursors.forEach((r, i) => { to[i] += r * factor; });
+  }
 
   for (const [id, r] of source.pumps) {
     const t = target.pumps.get(id);
@@ -584,6 +600,7 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     else target.pumps.set(id, { dEffectiveSpeed: r.dEffectiveSpeed * factor });
   }
 
+  for (const [id, s] of source.spills ?? []) addSpill(target, id, s, factor);
   if (source.surfaceWater) {
     if (!target.surfaceWater) target.surfaceWater = new Map();
     for (const [basin, dV] of source.surfaceWater) {
@@ -704,6 +721,7 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
   if (rates.neutronics.dDecayHeatPools) {
     result.neutronics.dDecayHeatPools = rates.neutronics.dDecayHeatPools.map(r => r * factor);
   }
+  if (rates.neutronics.dPrecursors) result.neutronics.dPrecursors = rates.neutronics.dPrecursors.map(r => r * factor);
 
   for (const [id, r] of rates.pumps) {
     result.pumps.set(id, {
@@ -711,6 +729,7 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     });
   }
 
+  for (const [id, s] of rates.spills ?? []) addSpill(result, id, s, factor);
   if (rates.surfaceWater) {
     result.surfaceWater = new Map();
     for (const [basin, dV] of rates.surfaceWater) result.surfaceWater.set(basin, dV * factor);
@@ -952,6 +971,13 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
     }
   }
 
+  // Salt and metal on floors: the bed is there from the first of it that lands
+  for (const [id, r] of rates.spills ?? []) {
+    const beds = newState.spills ??= new Map(), bed = beds.get(id);
+    if (bed) { bed.mass += r.mass * dt; bed.energy += r.energy * dt; }
+    else beds.set(id, { ...r, mass: r.mass * dt, energy: r.energy * dt });
+  }
+
   // Accumulate NCG vented through boundary nodes (radiological source term)
   if (rates.surfaceWater && newState.surfaceWater) {
     for (const [basin, dV] of rates.surfaceWater) {
@@ -992,6 +1018,8 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
     });
     newState.neutronics.decayHeatPools = pools;
   }
+  const held = newState.neutronics.regions?.precursors;
+  if (held && rates.neutronics.dPrecursors) rates.neutronics.dPrecursors.forEach((r, i) => { held[i] += r * dt; });
 
   // Apply pump rates
   for (const [id, pumpRates] of rates.pumps) {
@@ -1030,6 +1058,9 @@ export function findNonFiniteRate(rates: StateRates): string {
   for (const [id, r] of rates.thermalNodes) {
     if (!isFinite(r.dTemperature)) return `${id}.dTemperature=${r.dTemperature}`;
   }
+  for (const [id, r] of rates.spills ?? []) {
+    if (!isFinite(r.mass) || !isFinite(r.energy)) return `spill ${id}: ${r.mass} kg/s, ${r.energy} W`;
+  }
   if (!isFinite(rates.neutronics.dPower)) return `neutronics.dPower=${rates.neutronics.dPower}`;
   if (!isFinite(rates.neutronics.dPrecursorConcentration)) return 'neutronics.dPrecursorConcentration';
   if (rates.neutronics.dDecayHeatPools) {
@@ -1063,6 +1094,12 @@ export const WATER_MASS_ROUNDOFF = 1e-6; // kg
  * since the residual scales with dt while a real overpressure does not.
  */
 const RUPTURE_REFINE_FACTOR = 8;
+
+/** How fast precursors change, or are wrong: at every point of a core in regions, whichever way, or of the core as one. */
+function precursorRate(rates: StateRates): number {
+  const by = rates.neutronics.dPrecursors;
+  return by ? by.reduce((s, r) => s + Math.abs(r), 0) : Math.abs(rates.neutronics.dPrecursorConcentration);
+}
 
 /**
  * Compute the L2 norm of rates for error estimation.
@@ -1175,7 +1212,7 @@ export function computeRatesNorm(rates: StateRates, state: SimulationState): num
     count++;
   }
   if (state.neutronics.precursorConcentration > 0) {
-    const relPrecRate = rates.neutronics.dPrecursorConcentration / state.neutronics.precursorConcentration;
+    const relPrecRate = precursorRate(rates) / state.neutronics.precursorConcentration;
     sumSq += relPrecRate * relPrecRate;
     count++;
   }
@@ -1328,7 +1365,7 @@ export function computeErrorContributors(rates: StateRates, state: SimulationSta
     }
   }
   if (state.neutronics.precursorConcentration > 0) {
-    const relPrecRate = Math.abs(rates.neutronics.dPrecursorConcentration / state.neutronics.precursorConcentration);
+    const relPrecRate = precursorRate(rates) / state.neutronics.precursorConcentration;
     if (relPrecRate > 1e-8) {
       contributions.push({
         nodeId: 'neutronics',
@@ -2308,7 +2345,13 @@ export class RK45Solver {
     this.lastClosureDetail = m.detail;
     this.lastMisplaced = m.misplaced;
     this.lastClosureError = m.rms;
-    return m.rms;
+    // (Not a matter of closureTol: short by all its pressure, it is a void)
+    const strained = this.config.closureTol * m.strain.share / STRAIN_ALLOWED;
+    if (strained > m.rms) {
+      this.lastClosureError = strained;
+      this.lastClosureNode = m.strain.node;
+    }
+    return this.lastClosureError;
   }
 
   /** The soonest nextEvent, no nearer than the shortest step there is. */

@@ -23,6 +23,7 @@ import { buildScene3D, sceneSignature, connectionKey } from './scene-model';
 import { partColors } from './scene-colors';
 import { breakMarks3D } from './break-marks';
 import { pebbleSpill3D } from './pebble-marks';
+import { spillMarks } from '../spill-marks';
 import { pebbleLevels } from './pebble-levels';
 import { groundRunoff } from '../runoff';
 import { shaftSpeeds } from './shaft-speed';
@@ -216,6 +217,7 @@ export class Scene3DController {
     });
     view.setSlabDebris(slabs);
     view.setPebbleSpill(pebbleSpill3D(sim, breaks));
+    view.setSpills(spillMarks(sim), breaks);
     view.setRunoff(groundRunoff(plant, sim));
     view.setFires(sim && this.places ? fires3D(plant, getCladdingOxidationPower(), this.places, new Set(broken.map(s => s.buildingId))) : []);
     view.setMelts(sim ? melts3D(plant, sim, this.model) : []);

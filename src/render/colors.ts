@@ -838,6 +838,7 @@ export function renderColorLegend(
   // Add all gas species; temperature-ramped species (helium) get a
   // cold->hot gradient swatch so the legend matches what's on screen
   for (const species of ALL_GAS_SPECIES) {
+    if (species === 'H2O') continue;   // the legend has steam already
     const props = GAS_PROPERTIES[species];
     const ramp = GAS_TEMP_RAMPS[species];
     items.push(ramp

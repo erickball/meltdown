@@ -8,6 +8,7 @@
  * Each operator returns StateRates describing dm/dt, dU/dt, dT/dt, etc.
  */
 
+import { corePoints, regionMesh, rodCurve, shareOutPower, solveRegions } from './region-neutronics';
 import { filterShare } from '../building-exhaust';
 import { bookRelease } from '../release-log';
 import { roughWallFactor } from '../pipe-friction';
@@ -39,6 +40,8 @@ import {
 import * as Water from '../water-properties';
 import { forcedNusselt } from '../plain-convection';
 import { coolantOf, liquidVolumeFraction, requireSameCoolant, requireWater } from '../coolant';
+import { crossing, requireBoils, STEAM_OFFSET } from '../crossing';
+import { bookSpill } from './spill-bed';
 import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-properties';
 import { simulationConfig } from '../types';
 import { GAP_TIME } from './rod-burst';
@@ -684,7 +687,7 @@ export function makeConvectionNodeProps(state: SimulationState): ConvectionNodeP
   return cache;
 }
 
-function liquidPropsFor(
+export function liquidPropsFor(
   flowNode: FlowNode, cache?: ConvectionNodeProps,
 ): LiquidFluidProps {
   const coolant = coolantOf(flowNode);
@@ -2240,6 +2243,12 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
 
     const rho = this.computeTotalReactivity(n, state);
     const margin = n.delayedNeutronFraction - rho;
+    if (n.regions) {
+      const { made, shape } = solveRegions(n, state, PROMPT_JUMP_MARGIN);
+      shareOutPower(n, made ?? shape);
+      if (made) n.power = made.reduce((a, b) => a + b, 0) * n.promptNeutronLifetime * n.nominalPower;
+      return state;
+    }
     // Above the margin the analytical branch owns N as an integrated state;
     // pinning it here would fight that solve.
     if (!(margin > PROMPT_JUMP_MARGIN)) return state;
@@ -2354,7 +2363,27 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
     let dN_dt: number;
     let dC_dt: number;
 
-    if (usePromptJump) {
+    if (n.regions) {
+      const { made, shape, worth } = solveRegions(n, state, PROMPT_JUMP_MARGIN), points = corePoints(regionMesh(n)), held = n.regions.precursors;
+      let rate: number[];
+      if (made) {
+        dN_dt = 0;      // (set by applyConstraints, as below)
+        rate = points.map((p, i) => beta * made[p] - lambda * held[i]);
+      } else {
+        // As much as point kinetics makes of them, each counting for what its
+        // neutrons are worth where it is; then over the window every point
+        // loses its own and gains by the shape.
+        const w = worth(), share = regionMesh(n).share;
+        const heard = points.reduce((s, p, i) => s + w[p] * held[i], 0), source = points.reduce((s, p) => s + w[p] * S * share[p], 0);
+        const one = this.analyticalPointKinetics(N, heard, rho, beta, Lambda, lambda, source);
+        const dt = this.secantWindow(rho, beta, Lambda, lambda), lost = -Math.expm1(-lambda * dt);
+        const gained = one.dC_dt * dt + heard * lost;
+        dN_dt = one.dN_dt;
+        rate = points.map((p, i) => (shape[p] * gained - held[i] * lost) / dt);
+      }
+      dC_dt = rate.reduce((a, b) => a + b, 0);
+      rates.neutronics.dPrecursors = rate;
+    } else if (usePromptJump) {
       // Prompt jump approximation: power tracks precursor concentration
       // N_eq = λ * Λ * C / (β - ρ)
       // dN/dt = d/dt[λ * Λ * C / (β - ρ)]
@@ -2642,6 +2671,11 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
     const fuelTemp = this.getAverageFuelTemperature(state, n);
     const coolantTemp = this.getAverageCoolantTemperature(state, n);
     const coolantDensity = this.getAverageCoolantDensity(state, n);
+    if (n.regions) {
+      const total = solveRegions(n, state, PROMPT_JUMP_MARGIN).rho, excess = n.excessReactivity, controlRods = rodCurve(n.regions.worthCurve, n.controlRodPosition).rho;
+      return { total, fuelTemp, coolantTemp, coolantDensity, breakdown: {
+        excess, controlRods, doppler: 0, coolantTemp: 0, coolantDensity: 0, together: total - excess - controlRods } };
+    }
 
     const { total, breakdown } = computeReactivityComponents(n, {
       fuelTemp,
@@ -2908,20 +2942,33 @@ export class FlowRateOperator implements RateOperator {
     upRates.dMass -= waterFlow;
     upRates.dEnergy -= energyFlow;
 
-    downRates.dMass += waterFlow;
-    downRates.dEnergy += energyFlow;
+    const donor = state.flowNodes.get(upstreamId)!, receiver = state.flowNodes.get(downstreamId)!;
+    // Into a node of another liquid it goes on other books there (crossing.ts):
+    // `waterIn` and `waterEnergyIn` are what of it comes as the node's own
+    const meets = crossing(donor, receiver);
+    if (meets === 'refused' && waterFlow > 0) requireSameCoolant(donor, receiver, `Flow through '${conn.id}'`);
+    let waterIn = waterFlow, waterEnergyIn = energyFlow, steamIn = absMassFlow * steamShare;
+    if (meets === 'water-in' && waterFlow > 0) {
+      if (waterShare > steamShare) requireBoils(donor, receiver, `Flow through '${conn.id}'`);
+      (downRates.dNcg ??= emptyGasComposition()).H2O += waterFlow / GAS_PROPERTIES.H2O.molecularWeight;
+      waterIn = 0;
+      waterEnergyIn = energyFlow - waterFlow * STEAM_OFFSET;
+    } else if (meets === 'spill') {
+      if (waterFlow > 0) bookSpill(rates, donor, receiver, waterFlow, energyFlow);
+      waterIn = waterEnergyIn = steamIn = 0;
+    }
+    downRates.dMass += waterIn;
+    downRates.dEnergy += waterEnergyIn;
 
     // Where there are two regions, the one it leaves and the one it comes into
-    const donor = state.flowNodes.get(upstreamId)!, receiver = state.flowNodes.get(downstreamId)!;
-    if (waterFlow > 0) requireSameCoolant(donor, receiver, `Flow through '${conn.id}'`);
     const fromUpper = !donor.layers ? 0 : donor.layers.both
       ? upstreamNode === donor.layers.both.upper ? 1 : 0 : donor.layers.at.upper.V > 0 ? 1 : 0;
     const intoUpper = receiver.layers ? arrivesAbove(receiver, conn, !fromEnd) : 0;
-    const bookUpper = (what: Stuff): void => {
+    const bookUpper = (what: Stuff, into = what): void => {
       if (fromUpper > 0) addStuff(upperRates(upRates), what, -fromUpper);
-      if (intoUpper > 0) addStuff(upperRates(downRates), what, intoUpper);
+      if (intoUpper > 0) addStuff(upperRates(downRates), into, intoUpper);
     };
-    if (fromUpper > 0 || intoUpper > 0) bookUpper({ m: waterFlow, U: energyFlow });
+    if (fromUpper > 0 || intoUpper > 0) bookUpper({ m: waterFlow, U: energyFlow }, { m: waterIn, U: waterEnergyIn });
 
     // NCG portion: the rest of the mixture flow, distributed across
     // species by their share of the gas mass, transported with ENTHALPY
@@ -2949,8 +2996,10 @@ export class FlowRateOperator implements RateOperator {
         if (caught > 0 && isFissionProductClass(species)) {
           (upRates.dDeposited ??= emptyGasComposition())[species] += caught;
         }
-        downRates.dNcg[species] += molesTransferred - caught;
         totalMolesTransferred += molesTransferred;
+        // Steam over salt or metal, coming where steam is the room's water
+        if (species === 'H2O' && meets === 'spill') steamIn = molesTransferred * GAS_PROPERTIES.H2O.molecularWeight;
+        else downRates.dNcg[species] += molesTransferred - caught;
       }
 
       // Bill the gas at the temperature its energy is booked at - the mixture
@@ -2961,12 +3010,18 @@ export class FlowRateOperator implements RateOperator {
       // 1500 K, and a core of it lost 43 kW that nothing had put in.
       gasEnergyFlow = (gasFlow / gasMassInSpace) * mixtureEnergy(upNcg, TGas)
         + totalMolesTransferred * R_GAS * TGas;
+      const changed = meets === 'spill' ? steamIn : 0, gasEnergyIn = gasEnergyFlow + changed * STEAM_OFFSET;
       upRates.dEnergy -= gasEnergyFlow;
-      downRates.dEnergy += gasEnergyFlow;
+      downRates.dEnergy += gasEnergyIn;
+      if (changed > 0) {
+        downRates.dMass += changed;
+        waterIn += changed;
+        waterEnergyIn += changed * STEAM_OFFSET;
+      }
       if (fromUpper > 0 || intoUpper > 0) {
         const gas = emptyGasComposition();
         for (const species of ALL_GAS_SPECIES) gas[species] = gasFlow * upNcg[species] / gasMassInSpace;
-        bookUpper({ m: 0, U: gasEnergyFlow, gas });
+        bookUpper({ m: 0, U: gasEnergyFlow, gas }, changed > 0 ? { m: changed, U: gasEnergyIn, gas: { ...gas, H2O: 0 } } : undefined);
       }
 
       // Gas crossing into a boundary node (atmosphere) leaves the modeled
@@ -2977,6 +3032,7 @@ export class FlowRateOperator implements RateOperator {
           rates.environmentalRelease = emptyGasComposition();
         }
         for (const species of ALL_GAS_SPECIES) {
+          if (species === 'H2O') continue;   // booked as water, below
           rates.environmentalRelease[species] +=
             (gasFlow * (upNcg[species] ?? 0)) / gasMassInSpace * (isAerosolSpecies(species) ? 1 - filtered : 1);
         }
@@ -2991,19 +3047,21 @@ export class FlowRateOperator implements RateOperator {
     // internalEnergy, which is what the energy total sums.
     if (downstreamIsBoundary) {
       const rel = atmosphereReleaseRates(rates);
-      const steamFlow = absMassFlow * steamShare;
-      rel.totalMass += waterFlow;
+      // (Salt and metal do not leave: they lie on the ground, on a bed)
+      const steamFlow = steamIn;
+      rel.totalMass += waterIn;
       rel.steamMass += steamFlow;
-      rel.liquidMass += waterFlow - steamFlow;
-      rel.totalEnergy += energyFlow + gasEnergyFlow;
+      rel.liquidMass += waterIn - steamFlow;
+      rel.totalEnergy += waterEnergyIn + gasEnergyFlow;
       if (state.releaseLog) {
         // Steam and gas leave together, at the temperature of the space they left
         const gasShare = gasFlow > 0 && gasMassInSpace > 0 && upNcg ? gasFlow / gasMassInSpace : 0;
         const T = gasShare > 0 ? TGas : upstreamNode.fluid.temperature;
-        const moles = (gasShare > 0 ? gasShare * totalMoles(upNcg!) : 0) + steamFlow / coolantOf(upstreamNode).molarMass;
+        const moles = (gasShare > 0 ? gasShare * totalMoles(upNcg!) : 0)
+          + (meets === 'spill' ? 0 : steamFlow / coolantOf(upstreamNode).molarMass);
         bookRelease(rates.releaseBooks ??= new Map(), conn.id, [
           gasShare * (upNcg?.Xe ?? 0), gasShare * fpClassMoles(upNcg) * (1 - filtered),
-          gasShare > 0 ? gasFlow : 0, steamFlow, waterFlow - steamFlow, moles * T,
+          gasShare > 0 ? gasFlow : 0, steamFlow, waterIn - steamFlow, moles * T,
         ]);
       }
     }
@@ -3763,7 +3821,7 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     // Static driving pressure (pump contribution at zero flow)
     // With the pump's other lines held at their flow Qo the head falls as
     // a_pump*(Q + Qo)²: a constant, a linear and a quadratic part in Q.
-    const dP_static = dP_pressure + dP_gravity + dP_shutoff - (l_pump + a_pump * otherLines) * otherLines;
+    let dP_static = dP_pressure + dP_gravity + dP_shutoff - (l_pump + a_pump * otherLines) * otherLines;
 
     // Steady-state momentum: dP_static - a_pump*Q² = a_lin*Q + a_fric*Q²,
     // the resistance law from the SHARED hydraulics rather than a third copy
@@ -3772,6 +3830,10 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     // linear as well as quadratic, so the root is the full quadratic one:
     //   Q = (-a_lin + sqrt(a_lin² + 4*(a_fric + a_pump)*dP)) / (2*(a_fric + a_pump))
     // which reduces to sqrt(dP/(a_fric + a_pump)) at a_lin = 0.
+    // A jet pump's throat: what the other stream does to this line, and what
+    // this one's own flow adds to that, as the square it is
+    const a_jet = conn.massFlowRate !== 0 ? Math.abs(h.dP_jet - h.jetHead) / (conn.massFlowRate * conn.massFlowRate) : 0;
+    dP_static += h.jetHead;
 
     const quadRoot = (dP: number, aQuad: number, aLin: number): number => {
       if (!(aQuad > 0)) return aLin > 0 ? dP / aLin : 0;
@@ -3779,12 +3841,12 @@ export class FlowDynamicsConstraintOperator implements ConstraintOperator {
     };
 
     if (dP_static >= 0) {
-      return quadRoot(dP_static, h.frictionQuadForward + a_pump,
+      return quadRoot(dP_static, h.frictionQuadForward + a_pump + a_jet,
         h.frictionLinForward + l_pump + 2 * a_pump * otherLines);
     }
     // Reverse flow: pump curve doesn't assist (reverse sees shutoff head, already
     // counted in dP_static), only friction resists
-    return -quadRoot(-dP_static, h.frictionQuadReverse, h.frictionLinReverse + l_pump);
+    return -quadRoot(-dP_static, h.frictionQuadReverse + a_jet, h.frictionLinReverse + l_pump);
   }
 }
 
@@ -4696,7 +4758,7 @@ export function bookCladdingReaction(
  * into containment, to the environment (tracked in state.environmentalRelease
  * when they cross a boundary node). The aerosol is booked with the count of
  * particles it arrives as (AeroN, at the source size in aerosol.ts); what it
- * does once it is airborne - settle, clump - is AerosolRateOperator's.
+ * does once it is airborne - settle, clump - is AerosolSizeOperator's.
  *
  * TRISO fuel (fissionProducts.trisoDefectFraction set) adds a barrier in
  * front of this: only failed or as-manufactured-defective particles expose

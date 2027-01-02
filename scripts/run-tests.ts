@@ -31,10 +31,12 @@ interface TestDef { file: string; fast: boolean }
 // 2026-12-28): test-plant-scenarios 134 s, check-spill-to-fire 132 s,
 // test-rack-sections 40 s, test-otsg-flow-directions 37 s,
 // check-moisture-separator 30 s, test-loop-authority 27 s,
-// check-pebble-spill 25 s, check-triso-release 18 s, test-pump-placement 17 s,
+// test-core-regions 28 s, check-pebble-spill 25 s, check-triso-release 18 s, test-pump-placement 17 s,
 // test-draws-follow-step 14 s, test-continuous-loops 80 s, test-relief-timing 33 s.
 // Of the others only test-pump-line (19 s) takes over 10 s, and most take
 // about 1. When a change is in one of those areas, run the fast set plus that test by name (e.g. `--fast` then `relief-timing`).
+//
+// (test-leaks, on its own, 90 s.)
 //
 // The tests are started in this order, long ones first, and the first two set
 // the wall time of a full run.
@@ -45,8 +47,10 @@ interface TestDef { file: string; fast: boolean }
 const TESTS: TestDef[] = [
   { file: 'scripts/test-plant-scenarios.ts', fast: false },
   { file: 'scripts/check-spill-to-fire.ts', fast: false },
+  { file: 'scripts/test-leaks.ts', fast: false },
   { file: 'src/simulation/test-suite.ts', fast: true },
   { file: 'scripts/check-lattice-cell.ts', fast: true },
+  { file: 'scripts/test-core-regions.ts', fast: false },
   { file: 'scripts/test-hx-geometry.ts', fast: true },
   { file: 'scripts/test-building-leakage.ts', fast: true },
   { file: 'scripts/test-building-exhaust.ts', fast: true },
@@ -58,6 +62,7 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-coolant.ts', fast: true },
   { file: 'scripts/test-plain-liquid.ts', fast: true },
   { file: 'scripts/test-salt-pebbles.ts', fast: true },
+  { file: 'scripts/test-salt-boiler.ts', fast: true },
   { file: 'scripts/test-sectioned-exchanger.ts', fast: false },
   { file: 'scripts/test-liquid-picker.ts', fast: true },
   { file: 'scripts/test-phase-settling.ts', fast: true },
@@ -79,6 +84,9 @@ const TESTS: TestDef[] = [
   { file: 'scripts/test-tube-rupture.ts', fast: true },
   { file: 'scripts/test-hot-strength.ts', fast: true },
   { file: 'scripts/test-xe100-generator.ts', fast: true },
+  { file: 'scripts/test-jet-pump.ts', fast: true },
+  { file: 'scripts/test-trip-logic.ts', fast: true },
+  { file: 'scripts/test-bwr4-mk2.ts', fast: false },
   { file: 'scripts/test-xe100-feed-share.ts', fast: true },
   { file: 'scripts/test-building-rooms.ts', fast: true },
   { file: 'scripts/test-building-room-wiring.ts', fast: true },

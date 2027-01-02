@@ -13,7 +13,7 @@ import {
   getComponentElevation,
   renderDebugGrid,
 } from './isometric';
-import { getFluidColor, getFuelColor, renderColorLegend } from './colors';
+import { getFluidColor, getFuelColor, renderColorLegend, rgbToString } from './colors';
 import { PipeContentsTracker, lineFluid } from './display-flow';
 import { getComponentSize, getDefaultComponentSize } from './component-size';
 import { GridView, PortHit, RunEnds } from './grid-view';
@@ -28,6 +28,7 @@ import { Point3, RunVertex, PieceEnds, liftRoute, slopeRoute, ductContinuation, 
 import { connectionDrawElevation, generatorSide } from '../types';
 import { drawFires, collectCladdingFires } from './fire-fx';
 import { drawPoolMelt, poolMelt } from './melt-fx';
+import { spillMarks } from './spill-marks';
 import { nodeSpace, projectedRoom, uprightRoom, pipeRoom, type NodeSpace, type ScreenRoom } from './spray-room';
 import { nodeLiquidLevelFraction } from '../simulation/operators/control-system';
 import { drawBreaks, collectBreaks, breakAnchorLookup, ScreenBox, ObliqueFrame, BreakAnchor, collectDischarges, drawDischarges } from './break-fx';
@@ -980,6 +981,41 @@ export class PlantCanvas {
       if (!fuel) continue;
       const p = fuel.at(peak!.at);
       drawFuelPeak(ctx, peak!.K, p.x, p.y, 0.7 * fuel.width, fuel.scale);
+    }
+  }
+
+  /** Salt and metal lying on the ground, which the plant stands in front of, or on the floors of rooms, over those (spill-marks.ts). */
+  private renderSpillPools(ctx: CanvasRenderingContext2D, indoors: boolean, anchorFor: (nodeId: string) => BreakAnchor | null): void {
+    for (const m of spillMarks(this.simState)) {
+      const room = [...this.plantState.components.values()].find(c => ((c as { simNodeId?: string }).simNodeId ?? c.id) === m.roomId);
+      const broken = this.simState!.burstStates?.get(m.breakNodeId)?.componentId ?? m.breakNodeId;
+      const from = this.plantState.components.get(broken);
+      if (!from || (room !== undefined) !== indoors) continue;
+      const box = room && this.getComponentScreenBounds(room);
+      if (room && !box) continue;
+      // Under its crack: of a pipe, which may be long, the part that is drawn there
+      const end = (from as { endPosition?: Point }).endPosition, crack = anchorFor(m.breakNodeId);
+      let mid = from.position, off = Infinity;
+      for (let k = 0; end && crack && k <= 10; k++) {
+        const p = { x: from.position.x + (end.x - from.position.x) * k / 10, y: from.position.y + (end.y - from.position.y) * k / 10 };
+        const d = Math.abs(this.worldToScreenPerspective(p, from.elevation ?? 0).pos.x - crack.x);
+        if (d < off) { off = d; mid = p; }
+      }
+      const rim: Point[] = [];
+      for (let k = 0; k < 64; k++) {
+        const a = k * Math.PI / 32, at = { x: mid.x + m.radius * Math.cos(a), y: mid.y + m.radius * Math.sin(a) };
+        const p = this.worldToScreenPerspective(at, room?.elevation ?? 0);
+        if (p.scale > 0) rim.push(p.pos);
+      }
+      if (rim.length < 64) continue;   // part of it is behind the eye
+      ctx.save();
+      if (box?.width !== undefined) { ctx.beginPath(); ctx.rect(box.topCenter.x - box.width / 2, -1e5, box.width, 2e5); ctx.clip(); }
+      ctx.beginPath();
+      rim.forEach((p, k) => k ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+      ctx.closePath();
+      ctx.fillStyle = rgbToString({ r: Math.round(m.color.r), g: Math.round(m.color.g), b: Math.round(m.color.b) }, 1);
+      ctx.fill();
+      ctx.restore();
     }
   }
 
@@ -2458,6 +2494,8 @@ export class PlantCanvas {
       }
     }
 
+    if (this.simState?.spills) this.renderSpillPools(ctx, false, breakAnchorLookup(this.currentBreaks()));
+
     // Ground-level outlines: always while designing, and while the plant is
     // running only when the player is actually placing something (they are a
     // drawing aid, not part of the operating view)
@@ -2888,6 +2926,8 @@ export class PlantCanvas {
       drawBreaks(ctx, breaks, performance.now());
       drawDischarges(ctx, this.currentDischarges(), performance.now());
 
+      this.renderSpillPools(ctx, true, anchorFor);
+
       // Fuel pebbles draining out of a broken pebble bed onto the floor
       this.renderPebbleSpill(ctx, anchorFor);
 
@@ -2937,7 +2977,7 @@ export class PlantCanvas {
     switch (component.type) {
       case 'tank': case 'pump': case 'vessel': case 'valve': case 'heatExchanger':
       case 'turbine-generator': case 'turbine-driven-pump': case 'condenser':
-      case 'reactorVessel': case 'controller': case 'separator': case 'iceCondenser':
+      case 'reactorVessel': case 'controller': case 'separator': case 'jetPump': case 'iceCondenser':
         break;
       default:
         return null;

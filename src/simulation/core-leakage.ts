@@ -35,21 +35,23 @@ export interface CoreResult {
   k: number;
   /** s: how much reactivity an absorber of 1/v takes, per 1/s of it. */
   generationTime: number;
+  /** The flux in each group, over the core and over the reflector; to scale with each other. */
+  flux: Float64Array; outside?: Float64Array;
 }
 
 /** k of a sphere of core `radius` cm with `reflector` round it; the generation time only if `timed`. */
 export function wholeCore(core: Smeared, radius: number, reflector?: { thickness: number; material: Smeared }, timed = true): CoreResult {
-  const k = solveSphere(core, radius, reflector, 0);
-  if (!timed) return { k, generationTime: NaN };
+  const { k, flux, outside } = solveSphere(core, radius, reflector, 0);
+  if (!timed) return { k, generationTime: NaN, flux, outside };
   // Give every neutron one chance in 1/rate seconds of vanishing, and see what that costs
   const rate = 10;
-  const less = solveSphere(core, radius, reflector, rate, k);
-  return { k, generationTime: (1 / less - 1 / k) / rate };
+  const less = solveSphere(core, radius, reflector, rate, k).k;
+  return { k, generationTime: (1 / less - 1 / k) / rate, flux, outside };
 }
 
 function solveSphere(
   core: Smeared, radius: number, reflector: { thickness: number; material: Smeared } | undefined, rate: number, guess?: number,
-): number {
+): { k: number; flux: Float64Array; outside?: Float64Array } {
   const G = GROUPS, edges = [0], stuff: Smeared[] = [];
   for (let i = 1; i <= RINGS_CORE; i++) { edges.push(radius * i / RINGS_CORE); stuff.push(core); }
   if (reflector && reflector.thickness > 0) for (let i = 1; i <= RINGS_REFLECTOR; i++) {
@@ -121,7 +123,14 @@ function solveSphere(
     const next = 1 / (1 / shift + 1 / total), settled = Math.abs(next - k) < 1e-8;
     k = next;
     source = made.map(s => s / total);
-    if (settled) return k;
+    if (settled) {
+      const over = (from: number, to: number): Float64Array => {
+        const sum = new Float64Array(G);
+        for (let i = from; i < to; i++) for (let g = 0; g < G; g++) sum[g] += flux[i][g] * volume[i];
+        return sum;
+      };
+      return { k, flux: over(0, RINGS_CORE), outside: N > RINGS_CORE ? over(RINGS_CORE, N) : undefined };
+    }
   }
 }
 
