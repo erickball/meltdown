@@ -76,7 +76,10 @@ await test('Xe-100, governor shut: the bypass catches the header the same in lon
 });
 
 await test('Xe-100 at power: loops with nothing to do cost no steps', () => {
-  const { steps, worst } = compare('xe100', 6, 4);
+  // From just after the rods' second small pull (8.5 s): each one costs about five steps
+  const { steps, worst, seen } = compare('xe100', 9, 4);
+  const rods = seen.map(s => s.neutronics.controlRodPosition);
+  assert(Math.max(...rods) - Math.min(...rods) < 1e-6, 'the rods moved, so their loop had something to do: start this test at another time');
   assert(steps < 20, `${steps} steps for 4 s`);
   const power = worst(s => s.neutronics.power);
   assert(power < 2e-3, `power is ${(100 * power).toFixed(2)}% off what short steps give`);
