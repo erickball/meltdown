@@ -2,7 +2,8 @@
 
 import { tripListPanel } from './trip-logic-editor';
 import { rodBankPanel, rodBankProblem } from './rod-bank-editor';
-import { fuelFromDialog, fuelProblem } from '../simulation/fuel-makeup';
+import { fuelFromDialog, fuelMakeupOf, fuelProblem, fuelSolid } from '../simulation/fuel-makeup';
+import { fuelMelting } from '../simulation/solid-properties';
 import { tripLogicProblem, type TripLogicConfig } from '../simulation/trip-logic';
 import { TRACE_MARGIN } from '../simulation/trace-heating';
 import { SEALING, leakFigures } from '../simulation/building-leakage';
@@ -1222,6 +1223,16 @@ export const componentDefinitions: Record<string, {
           }
         }
       },
+      { name: 'fuelMelts', type: 'calculated', label: 'Fuel melts at', default: 0,
+        help: 'Where this mixture begins to melt. Plutonium lowers it, most of all in metal; thorium raises it, though in metal hardly at all until there is almost nothing else. Oxide is given as fuel rods come apart, 320 °C short of its own melting point, because molten cladding dissolves it.',
+        calculate: (p) => {
+          try {
+            return `${(fuelMelting(fuelSolid(fuelMakeupOf({ ...fuelFromDialog(p), fuelForm: p.fuelForm }))).meltingPoint - 273.15).toFixed(0)} °C`;
+          } catch {
+            return 'n/a';
+          }
+        }
+      },
       { name: 'linearHeatRate', type: 'calculated', label: 'Avg heat rate', default: 0,
         calculate: (p) => {
           const powerW = (p.thermalPower || 3000) * 1e6;
@@ -2200,7 +2211,7 @@ export class ComponentDialog {
       inputContainer.style.cssText = 'flex: 1; min-width: 0;';
 
       calculatedContainer = document.createElement('div');
-      calculatedContainer.style.cssText = 'width: 180px; flex-shrink: 0; background: #1a1e28; padding: 12px; border-radius: 6px; border: 1px solid #334;';
+      calculatedContainer.style.cssText = 'width: 180px; flex-shrink: 0; align-self: flex-start; position: sticky; top: 0; background: #1a1e28; padding: 12px; border-radius: 6px; border: 1px solid #334;';
 
       const calcTitle = document.createElement('div');
       calcTitle.style.cssText = 'color: #8af; font-size: 11px; font-weight: bold; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 1px;';
@@ -3911,7 +3922,7 @@ export class ComponentDialog {
       inputContainer.style.cssText = 'flex: 1; min-width: 0;';
 
       calculatedContainer = document.createElement('div');
-      calculatedContainer.style.cssText = 'width: 180px; flex-shrink: 0; background: #1a1e28; padding: 12px; border-radius: 6px; border: 1px solid #334;';
+      calculatedContainer.style.cssText = 'width: 180px; flex-shrink: 0; align-self: flex-start; position: sticky; top: 0; background: #1a1e28; padding: 12px; border-radius: 6px; border: 1px solid #334;';
 
       const calcTitle = document.createElement('div');
       calcTitle.style.cssText = 'color: #8af; font-size: 11px; font-weight: bold; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 1px;';
