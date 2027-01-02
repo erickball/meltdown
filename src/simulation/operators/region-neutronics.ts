@@ -96,8 +96,8 @@ function readCore(n: NeutronicsState, state: SimulationState): number[] {
     const density = cool.fluid.mass / cool.volume, moderator = cell.moderator !== undefined ? node(cell.moderator).temperature : NaN;
     out.push(fuelTemp, density, cool.fluid.temperature, n.moderatorTempCoeff === undefined ? moderator : NaN, gone);
   });
-  // (all the fuel is as long as its mean temperature makes it; what goes out is what is in the top level)
-  const size = n.expansion ? coreStretch(n, state, fuelHeat / fuelMass, state.flowNodes.get(r.cells[r.cells.length - 1].coolant)!.fluid.temperature) : {};
+  // (all the fuel is as long as its mean temperature makes it)
+  const size = n.expansion ? coreStretch(n, state, fuelHeat / fuelMass) : {};
   out.push(boron, even, size.fuelStretch ?? 1, size.widthStretch ?? 1, size.aroundDensity ?? NaN);
   for (const bank of r.banks) out.push(bankPosition(bank, n.controlRodPosition));
   return out;

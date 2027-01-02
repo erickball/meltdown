@@ -15,6 +15,7 @@ import {
 } from '../simulation/gas-properties';
 import { deriveControlRodWorth, type LatticeParams } from '../simulation/lattice';
 import { corePebbleGeometry } from '../simulation/factory';
+import { METAL_ROUND_CORE, STEEL_ROUND_CORE } from '../simulation/operators/core-expansion';
 import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
 import { ratedRemoval } from '../simulation/operators/recombiner';
 import { RECOMBINER_SIZES, type RecombinerSize } from '../recombiner-geometry';
@@ -108,6 +109,13 @@ function dialogLatticeParams(p: Record<string, any>): LatticeParams {
     activeHeight: height,
     refModeratorDensity: 700,
     refFuelTemp: 900,
+    plutonium: (p.plutoniumPct ?? 0) / 100,
+    steelFraction: (p.steelPct ?? 0) / 100,
+    // Steel cladding goes with lead: the estimate is for that
+    ...(p.cladMaterial === 'stainless-steel' ? {
+      cladMaterial: 'stainless-steel' as const, coolant: 'lead', refModeratorDensity: 10500, refCoolantTemp: 713,
+      reflectorThickness: METAL_ROUND_CORE, reflectorSteel: STEEL_ROUND_CORE,
+    } : {}),
   };
 }
 
@@ -1083,7 +1091,7 @@ export const componentDefinitions: Record<string, {
       { name: 'name', type: 'text', label: 'Name', default: 'Core' },
       { name: 'thermalPower', type: 'number', label: 'Thermal Power', default: 3000, min: 100, max: 5000, step: 100, unit: 'MWt', help: 'Rated thermal power. Drives fuel cost - size it to what the plant actually needs.' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
-      { name: 'height', type: 'number', label: 'Active Height', default: 3.66, min: 1, max: 6, step: 0.1, unit: 'm', help: 'Height of the active fuel region' },
+      { name: 'height', type: 'number', label: 'Active Height', default: 3.66, min: 0.3, max: 6, step: 0.1, unit: 'm', help: 'Height of the active fuel region' },
       { name: 'coreBottomElevation', type: 'number', label: 'Core Bottom Elevation', default: 0.5, min: 0, step: 0.1, unit: 'm', help: 'Height of core bottom above the bottom of the core barrel region. Affects heat transfer when liquid level drops.' },
       { name: 'diameter', type: 'number', label: 'Core Diameter', default: 3.2, min: 1, max: 6, step: 0.1, unit: 'm' },
       { name: 'fuelForm', type: 'select', label: 'Fuel Form', default: 'rods', options: [
@@ -1097,8 +1105,19 @@ export const componentDefinitions: Record<string, {
         dependsOn: { field: 'fuelForm', value: 'rods' } },
       { name: 'rodPitch', type: 'number', label: 'Rod Pitch', default: 12.6, min: 8, max: 20, step: 0.5, unit: 'mm', help: 'Center-to-center spacing between rods',
         dependsOn: { field: 'fuelForm', value: 'rods' } },
-      { name: 'cladThickness', type: 'number', label: 'Cladding Thickness', default: 0.6, min: 0.2, max: 2, step: 0.1, unit: 'mm', help: 'Zircaloy cladding wall. Thinner clad leaves more pellet volume but fails sooner in accidents.',
+      { name: 'cladThickness', type: 'number', label: 'Cladding Thickness', default: 0.6, min: 0.2, max: 2, step: 0.1, unit: 'mm', help: 'Cladding wall. Thinner clad leaves more pellet volume but fails sooner in accidents.',
         dependsOn: { field: 'fuelForm', value: 'rods' } },
+      { name: 'cladMaterial', type: 'select', label: 'Cladding Material', default: 'zircaloy', options: [
+        { value: 'zircaloy', label: 'Zircaloy' },
+        { value: 'stainless-steel', label: 'Stainless steel' },
+      ], dependsOn: { field: 'fuelForm', value: 'rods' },
+        help: 'Zircaloy hardly absorbs slow neutrons, so it suits water. Molten lead dissolves it: rods in lead need steel. Steel pins split from the pressure of their own gas when hot, and the simulation stops if steel cladding or the fuel in it melts.' },
+      { name: 'plutoniumPct', type: 'number', label: 'Plutonium', default: 0, min: 0, max: 35, step: 0.5, unit: '% of metal',
+        dependsOn: { field: 'fuelForm', value: 'rods' },
+        help: 'Plutonium from spent light-water fuel, as a share of the heavy metal. The rest is uranium of the enrichment below. A fast core in lead needs about 15-25%, depending on its size.' },
+      { name: 'steelPct', type: 'number', label: 'Steel Between Rods', default: 0, min: 0, max: 30, step: 1, unit: '% of core',
+        dependsOn: { field: 'fuelForm', value: 'rods' },
+        help: 'Share of the core taken by steel other than cladding, such as the boxes round fuel bundles. It takes room from the coolant and absorbs some neutrons.' },
       { name: 'pelletCladGap', type: 'number', label: 'Pellet-Clad Gap', default: 0, min: 0, max: 200, step: 5, unit: 'µm',
         dependsOn: { field: 'fuelForm', value: 'rods' },
         help: 'Radial gap between the fuel pellet and the inside of the cladding. ' +
@@ -1127,7 +1146,7 @@ export const componentDefinitions: Record<string, {
       { name: 'reflectorThickness', type: 'number', label: 'Reflector Thickness', default: 0.8, min: 0, max: 2, step: 0.1, unit: 'm',
         dependsOn: { field: 'fuelForm', value: 'pebbles' },
         help: 'Graphite reflector surrounding the core - buys back neutron leakage (small cores need it to go critical)' },
-      { name: 'enrichmentPct', type: 'number', label: 'Enrichment', default: 5, min: 0.7, max: 20, step: 0.1, unit: '% U-235', help: 'Fuel enrichment. Drives available excess reactivity and, with the lattice geometry, the reactivity feedback coefficients. 0.7% is natural uranium (will not go critical in a light-water lattice, but can in a graphite pile). Pebble beds typically use 8-15%.' },
+      { name: 'enrichmentPct', type: 'number', label: 'Enrichment', default: 5, min: 0.2, max: 20, step: 0.1, unit: '% U-235', help: 'Fuel enrichment. Drives available excess reactivity and, with the lattice geometry, the reactivity feedback coefficients. 0.7% is natural uranium, 0.2-0.3% what enrichment leaves over (natural will not go critical in a light-water lattice, but can in a graphite pile). Pebble beds typically use 8-15%.' },
       { name: 'fuelMaterial', type: 'select', label: 'Fuel Material', default: 'UO2', options: [
         { value: 'UO2', label: 'UO₂ ceramic' },
         { value: 'metal', label: 'U metal alloy' },

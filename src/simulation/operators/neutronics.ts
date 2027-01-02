@@ -765,7 +765,7 @@ export class NeutronicsOperator implements PhysicsOperator {
       coolantDensity,
       relocatedFuelFraction: getRelocatedFuelFraction(n, state),
       ...getSolidModeratorTemps(n, state),
-      ...coreStretch(n, state, fuelTemp, coolantTemp),
+      ...coreStretch(n, state, fuelTemp),
     });
 
     n.reactivityBreakdown = breakdown;

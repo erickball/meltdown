@@ -41,8 +41,6 @@ export interface LatticeParams {
   cladThickness?: number;
   /** (zircaloy) */
   cladMaterial?: TubeMaterial;
-  /** m, across a hole down the middle of the pellets (none) */
-  pelletHole?: number;
   /** Share of the core taken by steel other than cladding, as the boxes round bundles are. It is stirred into the coolant. */
   steelFraction?: number;
   /** core diameter (m) */
@@ -164,9 +162,7 @@ const GRAPHITE = { C_graphite: GRAPHITE_DENSITY / 1000 * AVOGADRO / 12.011, B10:
 function fuelAtoms(p: LatticeParams, density: number): Record<string, number> {
   const e = p.enrichment, pu = p.plutonium ?? 0;
   if (!(e >= 0 && e <= 1 && pu >= 0 && pu <= 1)) throw new Error(`[Lattice] fuel of ${e} U-235 and ${pu} plutonium`);
-  const solid = p.pelletHole ? 1 - (p.pelletHole / (p.rodDiameter - 2 * (p.cladThickness ?? 0.0006))) ** 2 : 1;
-  if (!(solid > 0)) throw new Error(`[Lattice] a hole ${p.pelletHole} m across leaves nothing of the pellet`);
-  const metal = solid * density / 1000 * AVOGADRO * (p.fuelMaterial === 'metal' ? 1 : 238 / 270);
+  const metal = density / 1000 * AVOGADRO * (p.fuelMaterial === 'metal' ? 1 : 238 / 270);
   const out: Record<string, number> = {
     U235: metal * (1 - pu) * e / 235.04, U238: metal * (1 - pu) * (1 - e) / 238.05,
     // Of spent light-water fuel
@@ -187,7 +183,7 @@ function fuelAtoms(p: LatticeParams, density: number): Record<string, number> {
  * catch: among pins in metal or salt the rods are of boron carbide with 90% of its
  * boron B-10, and a bank is more of the core.
  */
-const BANK = { slim: 0.0021, stout: 0.0005, fast: 0.005 };
+const BANK = { slim: 0.0021, stout: 0.0005, fast: 0.0025 };
 const SILVER_ALLOY = { Ag: 10.17 * AVOGADRO * 0.80 / 107.87, In: 10.17 * AVOGADRO * 0.15 / 114.82, Cd: 10.17 * AVOGADRO * 0.05 / 112.41 };
 const BORON_CARBIDE = { B10: 1.76 * AVOGADRO * 4 * 0.199 / 55.25, B11: 1.76 * AVOGADRO * 4 * 0.801 / 55.25, C12: 1.76 * AVOGADRO / 55.25 };
 

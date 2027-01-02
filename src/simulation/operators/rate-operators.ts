@@ -2603,7 +2603,7 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
       coolantDensity,
       relocatedFuelFraction: getRelocatedFuelFraction(n, state),
       ...getSolidModeratorTemps(n, state),
-      ...coreStretch(n, state, fuelTemp, coolantTemp),
+      ...coreStretch(n, state, fuelTemp),
     });
 
     return { total, breakdown, fuelTemp, coolantTemp, coolantDensity };

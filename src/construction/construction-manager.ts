@@ -296,6 +296,11 @@ function setHxGasFill(
   else { hx.secondaryFluid = { ...dry }; (hx as any).shellFluid = { ...dry }; }
 }
 
+/** What a core of rods is made of besides uranium, from its dialog. */
+function rodMaterials(props: Record<string, any>): { cladMaterial: string; plutonium: number; steelFraction: number } {
+  return { cladMaterial: props.cladMaterial ?? 'zircaloy', plutonium: (props.plutoniumPct ?? 0) / 100, steelFraction: (props.steelPct ?? 0) / 100 };
+}
+
 export class ConstructionManager {
   private plantState: PlantState;
   private nextComponentId: number = 1;
@@ -1612,6 +1617,7 @@ export class ConstructionManager {
         // Microns; 0 = closed, the end-of-life state accident analysis uses
         (core as any).pelletCladGap = props.pelletCladGap ?? 0;
         (core as any).coreBaffle = props.coreBaffle !== false;
+        Object.assign(core, rodMaterials(props));
         (core as any).thermalPower = (props.thermalPower || 3000) * 1e6;  // Convert MW to W
         // Fuel design - drives lattice-derived reactivity coefficients
         (core as any).enrichment = (props.enrichmentPct ?? 5) / 100;
@@ -5214,6 +5220,15 @@ export class ConstructionManager {
     if (properties.cladThickness !== undefined) {
       component.cladThickness = properties.cladThickness; // mm
     }
+    if (properties.cladMaterial !== undefined) {
+      component.cladMaterial = properties.cladMaterial;
+    }
+    if (properties.plutoniumPct !== undefined) {
+      component.plutonium = properties.plutoniumPct / 100;
+    }
+    if (properties.steelPct !== undefined) {
+      component.steelFraction = properties.steelPct / 100;
+    }
     if (properties.coreBaffle !== undefined) {
       component.coreBaffle = properties.coreBaffle;
     }
@@ -5479,10 +5494,11 @@ export class ConstructionManager {
     const isPebbleBed = coreProperties.fuelForm === 'pebbles';
     const liquid = portCoolant(container as PlantComponent, '');
     if (liquid && !isPebbleBed) {
-      const error = `${container.label || containerId} holds ${coolantById(liquid).name}, and only a core of pebbles is modelled in that so far`;
-      return { success: false, error };
+      const holds = `${container.label || containerId} holds ${coolantById(liquid).name}`;
+      if (liquid !== 'lead' && liquid !== 'lead-bismuth') return { success: false, error: `${holds}; among fuel rods it has to be water, lead or lead-bismuth` };
+      if (coreProperties.cladMaterial !== 'stainless-steel') return { success: false, error: `${holds}, which dissolves zircaloy: choose steel cladding` };
     }
-    if (liquid && liquid !== 'flibe') {
+    if (liquid && isPebbleBed && liquid !== 'flibe') {
       return { success: false, error: `${container.label || containerId} holds ${coolantById(liquid).name}; among pebbles it has to be FLiBe` };
     }
     const rodPitch = coreProperties.rodPitch || 12.6; // mm
@@ -5528,6 +5544,7 @@ export class ConstructionManager {
     container.cladThickness = coreProperties.cladThickness ?? 0.6; // mm
     container.pelletCladGap = coreProperties.pelletCladGap ?? 0; // microns, 0 = closed
     container.coreBaffle = coreProperties.coreBaffle !== false;
+    Object.assign(container, rodMaterials(coreProperties));
     container.thermalPower = (coreProperties.thermalPower || 3000) * 1e6; // W
     container.coreHeight = coreProperties.height; // Core height (may be less than container height)
     // Fuel design - drives lattice-derived reactivity coefficients
@@ -5619,6 +5636,7 @@ export class ConstructionManager {
           (coreBarrel as any).cladThickness = container.cladThickness;
           (coreBarrel as any).pelletCladGap = container.pelletCladGap;
           coreBarrel.coreBaffle = container.coreBaffle;
+          for (const what of ['cladMaterial', 'plutonium', 'steelFraction']) (coreBarrel as any)[what] = container[what];
           (coreBarrel as any).coreDiameter = container.coreDiameter;
           (coreBarrel as any).enrichment = container.enrichment;
           (coreBarrel as any).fuelMaterial = container.fuelMaterial;

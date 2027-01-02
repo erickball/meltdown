@@ -4,8 +4,8 @@
  * The gas made in a pin stays in it. Hot steel under that pressure creeps, and
  * splits when its life is used up (Larson and Miller, with the constants the
  * vessel's own steel has). 50 bar, as late in a pin's life, in cladding a tenth
- * of its radius thick is an hour or so at 1100 K and seconds at 1400. Pins differ,
- * so they do not all go at once. Each then lets out what had gathered in its gap.
+ * of its radius thick lasts months at 950 K, 9 hours at 1100 and 5 seconds at 1400.
+ * Pins differ, so they do not all go at once. Each then lets out what had gathered in its gap.
  *
  * There it ends. What molten steel and fuel do in a pool of metal heavier than
  * they are is not modelled, and the run stops when either melts.

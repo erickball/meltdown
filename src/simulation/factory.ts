@@ -39,7 +39,7 @@ import {
 } from './gas-properties';
 import { deriveNeutronics, deriveControlRodWorth, LatticeParams } from './lattice';
 import { coolantOf } from './coolant';
-import { coreStretch, type CoreExpansion } from './operators/core-expansion';
+import { coreStretch, METAL_ROUND_CORE, STEEL_ROUND_CORE, type CoreExpansion } from './operators/core-expansion';
 import { STEEL_PIN_PRESSURE } from './operators/steel-pins';
 import {
   computeReactivityComponents, U238_SF_YIELD, IRRADIATED_FUEL_SOURCE_PER_KG_HM,
@@ -1352,10 +1352,13 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           const fuelNode = state.thermalNodes.get(grid.cells[0][0].fuelNodeId);
           for (const cell of coreCells(grid)) {
             const fuel = state.thermalNodes.get(cell.fuelNodeId), clad = state.thermalNodes.get(cell.matrixNodeId);
+            // (steel-clad pins stop the run before they go anywhere: steel-pins.ts)
+            if (coreCladMaterial(component) === 'stainless-steel') {
+              for (const n of [fuel, clad]) if (n) n.initialMass = n.mass;
+              continue;
+            }
             if (fuel) {
               fuel.initialMass = fuel.mass;
-              // (steel-clad pins stop the run before they go anywhere: steel-pins.ts)
-              if (coreCladMaterial(component) === 'stainless-steel') continue;
               fuel.relocatesTo = `${id}-corium`;
               // In-vessel melt outgasses into the core coolant, as the fuel
               // does (no releaseTo); createMcciNodes adds the debris bed
@@ -4379,20 +4382,18 @@ function coreCladMaterial(component: PlantComponent): 'zircaloy' | 'stainless-st
   return (component as any).cladMaterial ?? 'zircaloy';
 }
 
-/** What is counted as round a core that stands in metal: half a metre (half as much again adds little), a fifth of it steel. A choice. */
-const METAL_ROUND_CORE = 0.5, STEEL_ROUND_CORE = 0.2;
-
 /** What the size of a core of rods in metal follows; undefined for any other core. */
-function metalCoreExpansion(component: PlantComponent, state: SimulationState, fuelTemp: number, outletTemp: number): CoreExpansion | undefined {
+function metalCoreExpansion(component: PlantComponent, state: SimulationState, fuelTemp: number): CoreExpansion | undefined {
   const core = component as any, own = state.flowNodes.get(component.id);
   if (core.fuelForm === 'pebbles' || !own?.fluid.coolant) return undefined;
   const around = state.flowNodes.get(core.containedBy);
   if (!around) throw new Error(`[Factory] Core '${component.id}' stands in ${coolantOf(own).name}, and has to stand in a vessel of it`);
+  const levels = coreGrid(core).gasNodeIds, outlet = state.flowNodes.get(levels[levels.length - 1])!;
   const bottom = own.elevation + (core.coreBottomElevation ?? 0.5) - around.elevation;
   return {
-    fuel: coreFuelMaterial(component), plateNodeId: `${component.id}-plate`, aroundNodeId: around.id,
+    fuel: coreFuelMaterial(component), plateNodeId: `${component.id}-plate`, outletNodeId: outlet.id, aroundNodeId: around.id,
     bottom, top: bottom + coreCylinder(component).activeHeight,
-    refFuel: fuelTemp, refPlate: around.fluid.temperature, refOutlet: outletTemp,
+    refFuel: fuelTemp, refPlate: around.fluid.temperature, refOutlet: outlet.fluid.temperature,
   };
 }
 
@@ -4474,7 +4475,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     const rodDiameterM = (vessel.rodDiameter ?? 9.5) / 1000;
     const rodCount = vessel.actualFuelRodCount ?? 38000;
     const { diameter: coreDiameter, activeHeight } = coreCylinder(component);
-    expansion = state && metalCoreExpansion(component, state, fuelNode?.temperature ?? 900, coreCoolant?.temperature ?? 700);
+    expansion = state && metalCoreExpansion(component, state, fuelNode?.temperature ?? 900);
     // The density of the coolant's liquid and vapour (fluid.mass excludes
     // gas): a helium coolant does next to nothing to neutrons, so a gas-filled
     // core carries only its trace of steam here.
@@ -4505,7 +4506,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
       ...(coolantNode?.fluid.coolant !== undefined ? { coolant: coolantNode.fluid.coolant } : {}),
       refCoolantTemp: coreCoolant?.temperature,
       reflectorThickness: vessel.reflectorThickness ?? 0,
-      ...(expansion ? { reflectorThickness: METAL_ROUND_CORE, reflectorSteel: STEEL_ROUND_CORE, refAroundDensity: coreStretch({ expansion } as NeutronicsState, state!, 0, 0).aroundDensity } : {}),
+      ...(expansion ? { reflectorThickness: METAL_ROUND_CORE, reflectorSteel: STEEL_ROUND_CORE, refAroundDensity: coreStretch({ expansion } as NeutronicsState, state!, 0).aroundDensity } : {}),
     };
     if (lattice) latticeParams = lattice;
     derivedCoeffs = deriveNeutronics(latticeParams);
@@ -4583,7 +4584,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     if (parts) parts.poisonWorth = poisonWorth;
     console.log(
       `[Factory] Core '${component.id}' lattice: k_eff=${derivedCoeffs.kEffRef.toFixed(3)} ` +
-      `(mod ratio ${derivedCoeffs.moderationRatio.toFixed(2)}${derivedCoeffs.overModerated ? ', OVER-moderated' : ''}), ` +
+      `(mod ratio ${derivedCoeffs.moderationRatio.toFixed(2)}${derivedCoeffs.overModerated && !expansion ? ', OVER-moderated' : ''}), ` +
       `raw excess ${(rawExcess * 1e5).toFixed(0)} pcm, poison ${(poisonWorth * 1e5).toFixed(0)} pcm ` +
       `-> excess ${(excessReactivity * 1e5).toFixed(0)} pcm, Doppler ${(derivedCoeffs.fuelTempCoeff * 1e5).toFixed(2)} pcm/K, ` +
       `density ${(derivedCoeffs.coolantDensityCoeff * 1e5).toFixed(2)} pcm/(kg/m³)`

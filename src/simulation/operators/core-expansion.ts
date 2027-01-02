@@ -25,14 +25,18 @@ import { nodeLiquidLevel } from './control-system';
 /** What of a core's size follows which temperatures. */
 export interface CoreExpansion {
   fuel: 'uo2' | 'uranium-metal';
-  /** Thermal node of the plate it stands on, and flow node of what stands round it. */
+  /** Thermal node of the plate it stands on, and flow nodes of what comes out of it and what stands round it. */
   plateNodeId: string;
+  outletNodeId: string;
   aroundNodeId: string;
   /** m, where the fuel starts and ends, over the bottom of `aroundNodeId`. */
   bottom: number; top: number;
   /** K, at which it has the size it was built with. */
   refFuel: number; refPlate: number; refOutlet: number;
 }
+
+/** What is counted as round a core that stands in metal: half a metre (half as much again adds little), a fifth of it steel. A choice. */
+export const METAL_ROUND_CORE = 0.5, STEEL_ROUND_CORE = 0.2;
 
 /** Austenitic steel between 400 and 600 C, 1/K. */
 const STEEL_EXPANSION = 1.85e-5;
@@ -47,13 +51,13 @@ export function fuelExpansion(fuel: CoreExpansion['fuel'], T: number): number {
 }
 
 /** The core's size now, and the density of what is round it; nothing for a core this is not followed in. */
-export function coreStretch(n: NeutronicsState, state: SimulationState, fuelTemp: number, outletTemp: number): Partial<CoreState> {
+export function coreStretch(n: NeutronicsState, state: SimulationState, fuelTemp: number): Partial<CoreState> {
   const x = n.expansion;
   if (!x) return {};
-  const plate = state.thermalNodes.get(x.plateNodeId), around = state.flowNodes.get(x.aroundNodeId);
-  if (!around) throw new Error(`[Neutronics] core '${n.coreId}' stands in '${x.aroundNodeId}', which is not a flow node`);
+  const plate = state.thermalNodes.get(x.plateNodeId), around = state.flowNodes.get(x.aroundNodeId), outlet = state.flowNodes.get(x.outletNodeId);
+  if (!around || !outlet) throw new Error(`[Neutronics] core '${n.coreId}' stands in '${x.aroundNodeId}' and empties into '${x.outletNodeId}', and one is not a flow node`);
   // (the factory sets the core going before it has made the plate)
-  const warmer = ((plate?.temperature ?? x.refPlate) - x.refPlate + outletTemp - x.refOutlet) / 2;
+  const warmer = ((plate?.temperature ?? x.refPlate) - x.refPlate + outlet.fluid.temperature - x.refOutlet) / 2;
   const wet = Math.min(1, Math.max(0, (nodeLiquidLevel(around) - x.bottom) / (x.top - x.bottom)));
   return {
     fuelStretch: (1 + fuelExpansion(x.fuel, fuelTemp)) / (1 + fuelExpansion(x.fuel, x.refFuel)),

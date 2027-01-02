@@ -56,7 +56,7 @@ export function rodLevelFluid(
   return (level, volume, top) => {
     if (f.phase === 'liquid') {
       const weight = f.mass / whole.volume * 9.81 * (height - top);
-      return { ...createFluidState(temperature(level), f.pressure + weight, 'liquid', 0, volume), ...gases(whole, volume) };
+      return { ...createFluidState(temperature(level), f.pressure + weight, 'liquid', 0, volume, undefined, f.coolant), ...gases(whole, volume) };
     }
     if (f.phase === 'two-phase' && rising && !f.ncg) {
       let below = 0;

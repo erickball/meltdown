@@ -18,6 +18,7 @@ import htgrPresetData from './presets/htgr.json';
 import htgrBraytonPresetData from './presets/htgr-brayton.json';
 import htgrSaltPresetData from './presets/htgr-salt.json';
 import fhrPresetData from './presets/fhr.json';
+import lfrPresetData from './presets/lfr.json';
 import xe100PresetData from './presets/xe100.json';
 import xe100SboPresetData from './presets/xe100-sbo.json';
 import xe100DlofcPresetData from './presets/xe100-dlofc.json';
@@ -2290,6 +2291,9 @@ function init() {
       rodPitch: barrel.rodPitch ?? 12.6,
       cladThickness: barrel.cladThickness ?? 0.6,
       pelletCladGap: barrel.pelletCladGap ?? 0,
+      cladMaterial: barrel.cladMaterial ?? 'zircaloy',
+      plutoniumPct: (barrel.plutonium ?? 0) * 100,
+      steelPct: (barrel.steelFraction ?? 0) * 100,
       coreBaffle: barrel.coreBaffle !== false,
       pebbleDiameter: barrel.pebbleDiameter ?? 60,
       pebbleCount: barrel.pebbleCount ?? 400000,
@@ -3485,6 +3489,13 @@ function init() {
           'about the size of the Mark 1 FHR design. Two exchangers pass its heat to nitrate salt, ' +
           'and hot and cold tanks of that feed the steam generator. FLiBe freezes at 459 C, so its ' +
           'pipes have trace heating. A leak of it stops the run for now.',
+      },
+      {
+        label: 'Lead Fast Reactor', data: lfrPresetData,
+        tooltip: 'A 300 MWt fast reactor cooled by molten lead at 1.2 bar, in at 400 C and out at 480 C, ' +
+          'about the size of the ALFRED design. Plutonium oxide fuel in steel cladding, and no moderator: ' +
+          'the core answers to its own expansion and to the lead round it. One boiler makes steam for about ' +
+          '115 MW. Lead freezes at 327 C, so the feedwater is heated to 335 C with live steam first.',
       },
       {
         label: 'Xe-100', data: xe100PresetData,

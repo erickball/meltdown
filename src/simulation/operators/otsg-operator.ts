@@ -948,21 +948,43 @@ export function otsgGasMarch(
   // The gas each cell holds: the mean of T(x) = Tm + (TIn - Tm) e^(-NTU x)
   // over the cell, which is Tm + (TIn - TOut) / NTU.
   // (A liquid hardly thins as it warms: equal volumes hold equal weights.)
+  const held = new Array<number>(N);
   let invSum = 0, sum = 0;
   for (let k = 0; k < N; k++) {
     const W = march.W[k];
     const TCell = !(W > 0) ? zoneTemps[k]
       : hA[k] > 0 ? zoneTemps[k] + (march.TIn[k] - march.TOut[k]) * (W * cp) / hA[k]
       : march.TIn[k];
+    held[k] = TCell;
     invSum += 1 / TCell;
     sum += TCell;
   }
   const TTarget = liquid ? sum / N : N / invSum;
   const gasQ = new Array<number>(N);
-  for (let k = 0; k < N; k++) gasQ[k] = -march.Q[k] - hA[k] * (TTarget - TBulk);
+  const behind = liquid ? standingOff(held, TBulk, [...zoneTemps, ...sources.map(s => s.T)]) : undefined;
+  for (let k = 0; k < N; k++) gasQ[k] = -march.Q[k] - hA[k] * (behind ? behind[k] : TTarget - TBulk);
   // What leaves is the stream, and as much of the shell's own as it is losing
   const TDraw = stored > 0 ? march.TOut.map(T => T + stored * (TBulk - T)) : march.TOut;
   return { gasQ, TDraw, TTarget, lo, hi };
+}
+
+/**
+ * K, by zone: how far what a shell of salt or metal holds there is below what its
+ * stream would have left there, when the shell's own mean is `mean`.
+ *
+ * As much everywhere, but that nothing in it can be colder than the coldest thing
+ * it has touched, nor hotter than the hottest. Tons of lead are slow to follow when
+ * the steam end of their tubes warms. Taken from the feed end as well, that had the
+ * tubes there 40 K colder than their own feedwater, and the lead set.
+ */
+function standingOff(held: readonly number[], mean: number, touched: readonly number[]): number[] {
+  const low = Math.min(mean, ...touched), high = Math.max(mean, ...touched), T = [...held];
+  for (let pass = 0; pass <= held.length; pass++) {
+    const short = mean - T.reduce((a, t) => a + t, 0) / T.length, free = T.filter(t => short < 0 ? t > low : t < high).length;
+    if (Math.abs(short) < 1e-9 || !free) break;
+    for (let k = 0; k < T.length; k++) T[k] = Math.min(high, Math.max(low, T[k] + short * T.length / free));
+  }
+  return held.map((t, k) => t - T[k]);
 }
 
 /** Heat the shell gas gives each metal zone of one bundle (W, positive = gas

@@ -53,13 +53,30 @@ test('standing salt still heats the tubes, and nothing steps as the flow stops',
   assert(Math.abs(trickle / still - 1) < 0.01, `${still} W still, ${trickle} at a gram a second`);
 });
 
+test('salt that trails its tubes as they warm does not chill their cold end', () => {
+  // The steam end is hot already, and the salt as a whole is still 40 K short of what that will make it
+  const b = boiler(), N = otsgZoneTemps(b.state, b.tube).length, zones = Array.from({ length: N }, (_, k) => k < N / 2 ? 610 : 610 + 400 * (k / N - 0.5));
+  b.shell.fluid.temperature = march(b, zones).TTarget;
+  const settled = march(b, zones).gasQ;
+  b.shell.fluid.temperature -= 40;
+  const behind = march(b, zones).gasQ;
+  assert(sum(behind) < sum(settled) - 1e6, 'salt colder than it should be takes no heat from the tubes');
+  behind.forEach((q, k) => assert(zones[k] > 610 || q > -1e3, `zone ${k}, as cold as anything there, loses ${(-q / 1e3).toFixed(0)} kW`));
+});
+
 test('a shell half empty has bare tubes at the top', () => {
   const b = boiler(0), N = otsgZoneTemps(b.state, b.tube).length, zones = new Array(N).fill(600), f = b.shell.fluid;
+  // Hotter salt in the pipe above would trade places with the full shell's, and not reach the half-empty one
+  for (const c of b.state.flowConnections) {
+    if (c.fromNodeId !== b.shell.id && c.toNodeId !== b.shell.id) continue;
+    const n = b.state.flowNodes.get(c.fromNodeId === b.shell.id ? c.toNodeId : c.fromNodeId)!;
+    Object.assign(n.fluid, { temperature: f.temperature, mass: n.volume * f.mass / b.shell.volume });
+  }
   const full = march(b, zones).gasQ;
   Object.assign(f, { phase: 'two-phase', quality: 1e-9, mass: 0.5 * b.shell.volume * SALT.saturatedLiquidDensity(f.temperature),
     ncg: { ...Object.fromEntries(Object.keys(boiler(0).state.flowNodes.get('bui-1')!.fluid.ncg!).map(s => [s, 0])), N2: 300 } });
   const half = march(b, zones).gasQ;
-  assert(Math.abs(half[0] / full[0] - 1) < 0.05, `the bottom gets ${half[0]} W, ${full[0]} when full`);
+  assert(Math.abs(half[0] / full[0] - 1) < 0.001, `the bottom gets ${half[0]} W, ${full[0]} when full`);
   assert(half[N - 1] < 0.1 * full[N - 1] && half[N - 1] > 0, `the top gets ${half[N - 1]} W, ${full[N - 1]} when full`);
 });
 
