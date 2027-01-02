@@ -9,6 +9,7 @@
 import * as fs from 'fs';
 import { plainMaterial, solveCell, type Cell, type CellResult, type CellMaterial, type CellZone } from '../src/simulation/lattice-cell';
 import { equivalentSphere, wholeCore } from '../src/simulation/core-leakage';
+import { cylinderK } from '../src/simulation/core-regions';
 import { GROUP_ENERGY } from '../src/simulation/neutron-data';
 
 const here = new URL('./lattice-benchmarks/', import.meta.url);
@@ -79,8 +80,9 @@ for (const c of read('cases.json') as Case[]) {
     k = r.kInf;
     if (c.finite) {
       const f = c.finite, R = f.shape === 'sphere' ? f.radius : equivalentSphere(f.radius, f.height!);
-      const core = wholeCore(r.smeared, R, f.reflector && { thickness: f.reflector.thickness, material: plainMaterial(c.materials[f.reflector.material], f.reflector.thickness) });
-      k = core.k;
+      const reflector = f.reflector && { thickness: f.reflector.thickness, material: plainMaterial(c.materials[f.reflector.material], f.reflector.thickness) };
+      const core = wholeCore(r.smeared, R, reflector);
+      k = reflector ? cylinderK(r.smeared, f.radius, f.height!, reflector) : core.k;      // (as lattice.ts does)
       if (detail) console.log(`  ${c.name}: k-infinity ${r.kInf.toFixed(4)}, generation time ${core.generationTime.toExponential(2)} s`);
     }
     if (detail) tally(c.name, r);

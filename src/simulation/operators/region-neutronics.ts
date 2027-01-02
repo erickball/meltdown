@@ -24,6 +24,7 @@
 import type { NeutronicsState, RodBank, SimulationState } from '../types';
 import { cutAt, FEW, makeMesh, Multiplication, settle, type FewGroup, type Mesh } from '../core-regions';
 import { latticeConstants } from '../lattice';
+import { coreStretch } from './core-expansion';
 import { BORON_REF_WATER_DENSITY, getSolidModeratorTemps, coreCoolantAggregate, normalizedNeutronSource, requireCoreCoolant } from './neutronics';
 
 /** Where a bank is, 0 in and 1 out, for the core's one rod position. */
@@ -56,8 +57,15 @@ export function regionMesh(n: NeutronicsState): Mesh {
   return mesh;
 }
 
+/** The mesh of a core grown this much longer and wider. */
+function stretchedMesh(m: Mesh, long: number, wide: number): Mesh {
+  return long === 1 && wide === 1 ? m : { ...m, r: m.r.map(x => x * wide), z: m.z.map(x => x * long), volume: m.volume.map(v => v * long * wide * wide) };
+}
+
 /** A cell as the neutrons see it: temperatures, K; kg/m³ of coolant; fuel gone from it. */
 const PER_CELL = 5;
+/** And of the core as a whole, before where its banks are: boron, even reactivity, its length and width over those built, kg/m³ round it. */
+const OF_CORE = 5;
 
 /** All that the answer depends on besides what the core is built of, one after another. */
 function readCore(n: NeutronicsState, state: SimulationState): number[] {
@@ -67,6 +75,8 @@ function readCore(n: NeutronicsState, state: SimulationState): number[] {
     if (!t) throw new Error(`[Neutronics] core '${n.coreId}' is made of '${id}', which is not a thermal node`);
     return t;
   };
+  let fuelMass = 0, fuelHeat = 0;
+  for (const cell of n.expansion ? r.cells : []) { const f = node(cell.fuel); fuelMass += f.mass; fuelHeat += f.mass * f.temperature; }
   let even = -(n.poisonWorth ?? 0), boron = 0;
   if (n.reflectorTempCoeff !== undefined && solid.reflectorTemp !== undefined) even += n.reflectorTempCoeff * (solid.reflectorTemp - (n.refReflectorTemp ?? solid.reflectorTemp));
   if (n.moderatorTempCoeff !== undefined && solid.moderatorTemp !== undefined) even += n.moderatorTempCoeff * (solid.moderatorTemp - (n.refModeratorTemp ?? solid.moderatorTemp));
@@ -86,7 +96,9 @@ function readCore(n: NeutronicsState, state: SimulationState): number[] {
     const density = cool.fluid.mass / cool.volume, moderator = cell.moderator !== undefined ? node(cell.moderator).temperature : NaN;
     out.push(fuelTemp, density, cool.fluid.temperature, n.moderatorTempCoeff === undefined ? moderator : NaN, gone);
   });
-  out.push(boron, even);
+  // (all the fuel is as long as its mean temperature makes it; what goes out is what is in the top level)
+  const size = n.expansion ? coreStretch(n, state, fuelHeat / fuelMass, state.flowNodes.get(r.cells[r.cells.length - 1].coolant)!.fluid.temperature) : {};
+  out.push(boron, even, size.fuelStretch ?? 1, size.widthStretch ?? 1, size.aroundDensity ?? NaN);
   for (const bank of r.banks) out.push(bankPosition(bank, n.controlRodPosition));
   return out;
 }
@@ -94,9 +106,9 @@ function readCore(n: NeutronicsState, state: SimulationState): number[] {
 /** What is at every point of the mesh, its edges put where rods end. */
 function fill(n: NeutronicsState, read: number[]): { mesh: Mesh; part: Int32Array; stuff: FewGroup[]; chi: Float64Array } {
   const r = n.regions!, lp = n.latticeParams!, lattice = latticeConstants(lp), rings = r.ringBounds.length - 1, H = lp.activeHeight * 100;
-  const boronPpm = read[r.cells.length * PER_CELL], where = read.slice(r.cells.length * PER_CELL + 2);
+  const [boronPpm, , fuelStretch, widthStretch, aroundDensity] = read.slice(r.cells.length * PER_CELL), where = read.slice(r.cells.length * PER_CELL + OF_CORE);
   const tips = r.banks.map((b, i) => (b.fromBelow ? 1 - where[i] : where[i]) * H);
-  const { mesh, part } = cutAt(regionMesh(n), tips);
+  const { mesh, part } = cutAt(stretchedMesh(regionMesh(n), fuelStretch, widthStretch), tips);
   // How many times the core's average each bank puts in each ring, times its share of all the rods
   const thick = r.banks.map(b => Array.from({ length: rings }, (_, j) => {
     const share = b.share ?? 1 / r.banks.length;
@@ -112,10 +124,11 @@ function fill(n: NeutronicsState, read: number[]): { mesh: Mesh; part: Int32Arra
     const of = wanted[place.level * rings + place.ring], here = of.get(rods);
     if (here) here.push(p); else of.set(rods, [p]);
   });
-  const stuff: FewGroup[] = mesh.places.map(() => lattice.around!);
+  const around = mesh.places.some(p => typeof p !== 'object') ? lattice.around(isNaN(aroundDensity) ? undefined : aroundDensity) : undefined;
+  const stuff: FewGroup[] = mesh.places.map(() => around!);
   wanted.forEach((of, c) => {
     const [fuelTemp, coolantDensity, coolantTemp, moderatorTemp, gone] = read.slice(c * PER_CELL, (c + 1) * PER_CELL), amounts = [...of.keys()];
-    const made = lattice.at({ fuelTemp, coolantDensity, coolantTemp, moderatorTemp: isNaN(moderatorTemp) ? undefined : moderatorTemp, boronPpm },
+    const made = lattice.at({ fuelTemp, coolantDensity, coolantTemp, moderatorTemp: isNaN(moderatorTemp) ? undefined : moderatorTemp, boronPpm, fuelStretch, widthStretch },
       amounts.map(a => a * r.rods));
     amounts.forEach((a, i) => {
       const x = made[i];

@@ -628,6 +628,12 @@ export interface CoreBarrelComponent extends ComponentBase {
   // that corrodes the SiC layer of hot UO2 particles (simulation/triso.ts).
   // Separate from fuelMaterial, which is the rod cores' choice.
   kernelMaterial?: 'UO2' | 'UCO';
+  /** Rod cores. Steel goes with lead, zircaloy with water. Default zircaloy. */
+  cladMaterial?: 'zircaloy' | 'stainless-steel';
+  /** Plutonium in the heavy metal of a rod core, weight fraction. Default none. */
+  plutonium?: number;
+  /** Share of a rod core's room taken by steel besides the cladding (the boxes round bundles). Default 0. */
+  steelFraction?: number;
   reflectorThickness?: number;  // Graphite reflector thickness (m), default 0
   /**
    * K - the graphite reflector's starting temperature, both shells. Absent

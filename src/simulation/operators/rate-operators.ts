@@ -40,6 +40,7 @@ import {
 import * as Water from '../water-properties';
 import { forcedNusselt } from '../plain-convection';
 import { coolantOf, liquidVolumeFraction, requireSameCoolant, requireWater } from '../coolant';
+import { coreStretch } from './core-expansion';
 import { crossing, requireBoils, STEAM_OFFSET } from '../crossing';
 import { bookSpill } from './spill-bed';
 import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-properties';
@@ -2602,6 +2603,7 @@ export class NeutronicsRateOperator implements RateOperator, ConstraintOperator 
       coolantDensity,
       relocatedFuelFraction: getRelocatedFuelFraction(n, state),
       ...getSolidModeratorTemps(n, state),
+      ...coreStretch(n, state, fuelTemp, coolantTemp),
     });
 
     return { total, breakdown, fuelTemp, coolantTemp, coolantDensity };

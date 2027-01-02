@@ -46,6 +46,7 @@
  * plugging the channels; and spent-fuel racks, whose rods stand until they melt.
  */
 import { requireWater } from '../coolant';
+import { ageSteelPins } from './steel-pins';
 import { FP_SPECIES } from '../fission-products';
 import type { ConstraintOperator } from '../rk45-solver';
 import type { FlowConnection, FlowNode, SimulationState, ThermalNode } from '../types';
@@ -196,6 +197,7 @@ export class RodCollapseOperator implements ConstraintOperator {
       if (!fuel.rodBundle) continue;
       const shell = state.thermalNodes.get(fuel.rodBundle.cladNodeId);
       if (!shell) throw new Error(`[RodCollapse] '${fuel.id}' has its cladding in '${fuel.rodBundle.cladNodeId}', which does not exist.`);
+      if (fuel.rodBundle.steel) { if (dt > 0) ageSteelPins(state, fuel, shell, dt); continue; }
       const aged = metalHeld(shell) < METAL_HOLDS ? dt / rodLife(shell.temperature) : 0;
       fuel.rodBundle = { ...fuel.rodBundle, damage: fuel.rodBundle.damage + aged };
       const cells = cores.get(fuel.rodBundle.coreId);

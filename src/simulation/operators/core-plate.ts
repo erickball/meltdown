@@ -97,7 +97,9 @@ export function addCorePlate(state: SimulationState, coreId: string, vesselId: s
   const head = state.thermalNodes.get(`${vesselId}-lowerhead`);
   if (!head) throw new Error(`[CorePlate] '${vesselId}' has no lower head for core '${b.coreId}' to fall into.`);
   const diameter = Math.sqrt(4 * coreArea / Math.PI), thickness = plateThickness(load, diameter);
-  const id = `${b.coreId}-plate`, T = node.fluid.temperature, mass = coreArea * thickness * (1 - HOLES) * SOLID_DENSITY['stainless-steel'];
+  const id = `${b.coreId}-plate`,
+    // (in metal its size sets the core's: it starts as warm as what comes in)
+    T = (node.fluid.coolant ? vessel : node).fluid.temperature, mass = coreArea * thickness * (1 - HOLES) * SOLID_DENSITY['stainless-steel'];
   state.thermalNodes.set(id, {
     id, label: `${label} support plate`, temperature: T, mass, initialMass: mass,
     ...solidNodeProperties('stainless-steel', T),

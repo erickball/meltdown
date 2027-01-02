@@ -24,6 +24,7 @@
  */
 
 import { coolantOf, requireWater } from '../coolant';
+import { coreStretch } from './core-expansion';
 import { FlowNode, SimulationState, NeutronicsState } from '../types';
 import { PhysicsOperator, cloneSimulationState } from '../solver';
 import { latticeReactivity } from '../lattice';
@@ -322,6 +323,10 @@ export interface ReactivityInputs {
   moderatorTemp?: number;
   /** K - reflector temperature, mass-weighted over its shells. */
   reflectorTemp?: number;
+  /** Size, and the coolant round it, of a core that is followed in (coreStretch). */
+  fuelStretch?: number;
+  widthStretch?: number;
+  aroundDensity?: number;
 }
 
 export interface ReactivityResult {
@@ -373,15 +378,17 @@ export function computeReactivityComponents(
   let rhoExcess: number;
   let rhoDoppler: number;
   let rhoCoolantDensity: number;
+  let rhoExpansion: number | undefined;
 
   if (n.latticeParams) {
     const lp = n.latticeParams;
     const moderatorTemp = n.moderatorTempCoeff === undefined ? inp.moderatorTemp : undefined;
+    const { fuelStretch, widthStretch, aroundDensity, ...rest } = inp;
     const at = { fuelTemp: n.refFuelTemp, coolantDensity: n.refCoolantDensity, coolantTemp: n.refCoolantTemp };
     const steps = [
       at, { ...at, fuelTemp: inp.fuelTemp }, { ...at, fuelTemp: inp.fuelTemp, coolantDensity: inp.coolantDensity },
-      { ...inp, coolantTemp: n.refCoolantTemp, moderatorTemp }, { ...inp, moderatorTemp },
-      { ...inp, moderatorTemp, boronPpm: boronInLattice ? boronPpm : 0 },
+      { ...rest, coolantTemp: n.refCoolantTemp, moderatorTemp }, { ...rest, moderatorTemp },
+      { ...rest, moderatorTemp, boronPpm: boronInLattice ? boronPpm : 0 },
     ].map(s => latticeReactivity(lp, s));
     rhoExcess = steps[0] - (n.poisonWorth ?? 0);
     rhoDoppler = steps[1] - steps[0];
@@ -389,6 +396,7 @@ export function computeReactivityComponents(
     rhoModeratorTemp = steps[3] - steps[2];
     rhoCoolantTemp = steps[4] - steps[3];
     if (boronInLattice) rhoBoron = steps[5] - steps[4];
+    if (n.expansion) rhoExpansion = latticeReactivity(lp, { ...inp, moderatorTemp, boronPpm: boronInLattice ? boronPpm : 0 }) - steps[5];
   } else {
     rhoExcess = n.excessReactivity ?? 0;
     rhoDoppler = n.fuelTempCoeff * (inp.fuelTemp - n.refFuelTemp);
@@ -411,7 +419,7 @@ export function computeReactivityComponents(
 
   const total = rhoExcess + rhoRods + rhoDoppler + rhoCoolantTemp +
     rhoCoolantDensity + rhoBoron + rhoRelocation +
-    rhoModeratorTemp + rhoReflectorTemp;
+    rhoModeratorTemp + rhoReflectorTemp + (rhoExpansion ?? 0);
 
   if (!isFinite(total)) {
     throw new Error(
@@ -435,6 +443,7 @@ export function computeReactivityComponents(
       boron: rhoBoron,
       moderatorTemp: rhoModeratorTemp,
       reflectorTemp: rhoReflectorTemp,
+      ...(rhoExpansion !== undefined ? { expansion: rhoExpansion } : {}),
     },
   };
 }
@@ -756,6 +765,7 @@ export class NeutronicsOperator implements PhysicsOperator {
       coolantDensity,
       relocatedFuelFraction: getRelocatedFuelFraction(n, state),
       ...getSolidModeratorTemps(n, state),
+      ...coreStretch(n, state, fuelTemp, coolantTemp),
     });
 
     n.reactivityBreakdown = breakdown;

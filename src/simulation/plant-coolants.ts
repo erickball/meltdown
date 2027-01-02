@@ -36,9 +36,12 @@ export function cannotHold(c: PlantComponent, coolant: string, plant: PlantState
   }
   if (c.type === 'tank' && c.twoRegions) return `${who} with separate steam and water temperatures: that is a model of water`;
   const core = (c.type === 'reactorVessel' ? plant.components.get((c as ReactorVesselComponent).coreBarrelId!) : c) as
-    { fuelRodCount?: number; fuelForm?: string } | undefined;
+    { fuelRodCount?: number; fuelForm?: string; cladMaterial?: string } | undefined;
   if ((c.type === 'reactorVessel' || c.type === 'coreBarrel') && (core?.fuelRodCount ?? 0) > 0) {
-    if (core!.fuelForm !== 'pebbles') return `${who}: only a core of pebbles is modelled in a liquid other than water so far`;
+    if (core!.fuelForm !== 'pebbles') {
+      if (coolant !== 'lead' && coolant !== 'lead-bismuth') return `${who}: among fuel rods it has to be water, lead or lead-bismuth`;
+      return core!.cladMaterial === 'stainless-steel' ? null : `${who}: lead dissolves zircaloy, so rods in it need steel cladding`;
+    }
     // (Nitrate burns hot graphite; what metal does between pebbles is not modelled)
     if (coolant !== 'flibe') return `${who}: among pebbles it has to be FLiBe`;
   }

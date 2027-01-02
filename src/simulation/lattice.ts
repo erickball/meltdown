@@ -17,11 +17,11 @@
  * gives what core-regions.ts needs to work out each part as it is.
  *
  * LEFT OUT: burnup (the fuel is what it was built with); what gas coolant absorbs;
- * expansion of the core.
+ * pellets and cladding getting wider.
  */
 import { solveCell, plainMaterial, type Cell, type CellLumps, type CellMaterial, type CellZone } from './lattice-cell';
 import { equivalentSphere, wholeCore } from './core-leakage';
-import { collapse, collapseSpectrum, FEW, FEW_LENGTH, type FewGroup } from './core-regions';
+import { collapse, collapseSpectrum, cylinderK, FEW, FEW_LENGTH, type FewGroup } from './core-regions';
 import { SOLID_DENSITY } from './solid-properties';
 
 export type FuelMaterial = 'UO2' | 'metal';
@@ -37,8 +37,14 @@ export interface LatticeParams {
   rodDiameter: number;
   /** number of fuel rods (in all the channels together), or of pebbles */
   rodCount: number;
-  /** m, of zircaloy round each rod (0.6 mm) */
+  /** m, of cladding round each rod (0.6 mm) */
   cladThickness?: number;
+  /** (zircaloy) */
+  cladMaterial?: TubeMaterial;
+  /** m, across a hole down the middle of the pellets (none) */
+  pelletHole?: number;
+  /** Share of the core taken by steel other than cladding, as the boxes round bundles are. It is stirred into the coolant. */
+  steelFraction?: number;
   /** core diameter (m) */
   coreDiameter: number;
   /** active fuel height (m) */
@@ -55,8 +61,10 @@ export interface LatticeParams {
   fuelVolume?: number;
   /** m (0.0005) */
   grainDiameter?: number;
-  /** Graphite all round the core (m) */
+  /** What stands all round the core (m) */
   reflectorThickness?: number;
+  /** Absent, that is graphite. Otherwise the coolant, with steel taking this share of the room. */
+  reflectorSteel?: number;
 
   /** Rods in clusters, each in a tube of its own. What is not tube is moderator. */
   channels?: {
@@ -77,6 +85,8 @@ export interface LatticeParams {
   refModeratorTemp?: number;
   /** kg/m³, of the water outside the channels (1000) */
   refSeparateDensity?: number;
+  /** kg/m³, of the coolant round the core (as in it), for a core with `reflectorSteel` */
+  refAroundDensity?: number;
 }
 
 /** The core as it is at some moment. What is not given is as at the start. */
@@ -89,6 +99,11 @@ export interface CoreState {
   separateDensity?: number;
   /** Natural boron in the coolant, ppm by weight */
   boronPpm?: number;
+  /** kg/m³, of the coolant round the core */
+  aroundDensity?: number;
+  /** How long the fuel is, and how wide the core, over what they were built as. Each bundle keeps its rods; the coolant fills what opens up. */
+  fuelStretch?: number;
+  widthStretch?: number;
 }
 
 export interface DerivedNeutronics {
@@ -149,7 +164,9 @@ const GRAPHITE = { C_graphite: GRAPHITE_DENSITY / 1000 * AVOGADRO / 12.011, B10:
 function fuelAtoms(p: LatticeParams, density: number): Record<string, number> {
   const e = p.enrichment, pu = p.plutonium ?? 0;
   if (!(e >= 0 && e <= 1 && pu >= 0 && pu <= 1)) throw new Error(`[Lattice] fuel of ${e} U-235 and ${pu} plutonium`);
-  const metal = density / 1000 * AVOGADRO * (p.fuelMaterial === 'metal' ? 1 : 238 / 270);
+  const solid = p.pelletHole ? 1 - (p.pelletHole / (p.rodDiameter - 2 * (p.cladThickness ?? 0.0006))) ** 2 : 1;
+  if (!(solid > 0)) throw new Error(`[Lattice] a hole ${p.pelletHole} m across leaves nothing of the pellet`);
+  const metal = solid * density / 1000 * AVOGADRO * (p.fuelMaterial === 'metal' ? 1 : 238 / 270);
   const out: Record<string, number> = {
     U235: metal * (1 - pu) * e / 235.04, U238: metal * (1 - pu) * (1 - e) / 238.05,
     // Of spent light-water fuel
@@ -166,11 +183,15 @@ function fuelAtoms(p: LatticeParams, density: number): Record<string, number> {
  * pins in a liquid, rods of silver-indium-cadmium the size of the pins: four banks
  * are a large PWR's 1272. In a core of pebbles, blocks or channels the rods are of
  * boron carbide and 10 cm across, and stand so far apart that a bank is less of
- * the core: four are 20 rods in a core 10 m wide.
+ * the core: four are 20 rods in a core 10 m wide. Fast neutrons are harder to
+ * catch: among pins in metal or salt the rods are of boron carbide with 90% of its
+ * boron B-10, and a bank is more of the core.
  */
-const BANK = { slim: 0.0021, stout: 0.0005 };
+const BANK = { slim: 0.0021, stout: 0.0005, fast: 0.005 };
 const SILVER_ALLOY = { Ag: 10.17 * AVOGADRO * 0.80 / 107.87, In: 10.17 * AVOGADRO * 0.15 / 114.82, Cd: 10.17 * AVOGADRO * 0.05 / 112.41 };
 const BORON_CARBIDE = { B10: 1.76 * AVOGADRO * 4 * 0.199 / 55.25, B11: 1.76 * AVOGADRO * 4 * 0.801 / 55.25, C12: 1.76 * AVOGADRO / 55.25 };
+
+const ENRICHED_CARBIDE = { B10: 1.70 * AVOGADRO * 4 * 0.9 / 52.5, B11: 1.70 * AVOGADRO * 4 * 0.1 / 52.5, C12: 1.70 * AVOGADRO / 52.5 };
 
 // --- The cell ---------------------------------------------------------------
 
@@ -190,11 +211,18 @@ function volumesOf(p: LatticeParams): Volumes {
     return { core, fuel, solid: core - across(tubes[tubes.length - 1].outer), cool: across(tubes[0].inner) - rods };
   }
   const solid = p.solidModeratorVolume ?? 0;
-  return { core, fuel, solid, cool: core - rods - solid };
+  return { core, fuel, solid, cool: core * (1 - (p.steelFraction ?? 0)) - rods - solid };
+}
+
+/** The core with its fuel longer and its bundles further apart. (The steel in it, by the metre of height, is what it was.) */
+function stretched(p: LatticeParams, s: CoreState): LatticeParams {
+  const long = s.fuelStretch ?? 1, wide = s.widthStretch ?? 1;
+  return long === 1 && wide === 1 ? p : { ...p, activeHeight: p.activeHeight * long, coreDiameter: p.coreDiameter * wide, steelFraction: (p.steelFraction ?? 0) / wide ** 2 };
 }
 
 /** One cell of the core in cm, with `banks` of control rods in it. */
-export function cellOf(p: LatticeParams, s: Required<CoreState>, banks = 0): Cell {
+export function cellOf(built: LatticeParams, s: Required<CoreState>, banks = 0): Cell {
+  const p = stretched(built, s);
   const V = volumesOf(p), cm = 100;
   if (!(V.cool > 0)) throw new Error(`[Lattice] what stands in the core takes ${(V.core - V.cool).toFixed(1)} of its ${V.core.toFixed(1)} m³, which leaves no room for coolant`);
   const liquid = (id: string, heavy: number, density: number, temperature: number, boron = 0): CellMaterial => {
@@ -206,12 +234,12 @@ export function cellOf(p: LatticeParams, s: Required<CoreState>, banks = 0): Cel
   const coolant = liquid(p.coolant ?? 'water', p.heavyWaterFraction ?? 0, s.coolantDensity, s.coolantTemp, s.boronPpm);
   const graphite: CellMaterial = { temperature: s.moderatorTemp, nuclides: GRAPHITE };
   const tube = (m: TubeMaterial, T: number): CellMaterial => ({ temperature: T, nuclides: TUBE[m] });
-  const slim = !(V.solid > 0) && !p.channels;
+  const slim = !(V.solid > 0) && !p.channels, fast = slim && p.coolant !== undefined && p.coolant !== 'water';
   /** Control rods for a cell of this much of the core (cm³, or cm² to the cm). */
   const control = (share: number, temperature: number): CellLumps[] => {
     if (!banks) return [];
     const r = slim ? p.rodDiameter / 2 * cm : 5;
-    return [{ shape: 'pin', count: banks * BANK[slim ? 'slim' : 'stout'] * share / (Math.PI * r * r), radii: [{ outer: r, material: { temperature, nuclides: slim ? SILVER_ALLOY : BORON_CARBIDE } }] }];
+    return [{ shape: 'pin', count: banks * BANK[fast ? 'fast' : slim ? 'slim' : 'stout'] * share / (Math.PI * r * r), radii: [{ outer: r, material: { temperature, nuclides: fast ? ENRICHED_CARBIDE : slim ? SILVER_ALLOY : BORON_CARBIDE } }] }];
   };
 
   if (p.fuelVolume !== undefined) {
@@ -228,7 +256,8 @@ export function cellOf(p: LatticeParams, s: Required<CoreState>, banks = 0): Cel
 
   const pellet = (p.rodDiameter / 2 - (p.cladThickness ?? 0.0006)) * cm, rod = p.rodDiameter / 2 * cm;
   const fuel: CellMaterial = { temperature: s.fuelTemp, nuclides: fuelAtoms(p, SOLID_DENSITY[p.fuelMaterial === 'metal' ? 'uranium-metal' : 'uo2']) };
-  const pin = [{ outer: pellet, material: fuel }, { outer: rod, material: tube('zircaloy', s.coolantTemp) }];
+  if (s.fuelStretch !== 1) for (const n in fuel.nuclides) fuel.nuclides[n] /= s.fuelStretch;
+  const pin = [{ outer: pellet, material: fuel }, { outer: rod, material: tube(p.cladMaterial ?? 'zircaloy', s.coolantTemp) }];
   const across = Math.PI * (p.coreDiameter / 2 * cm) ** 2;
 
   if (p.channels) {
@@ -252,6 +281,7 @@ export function cellOf(p: LatticeParams, s: Required<CoreState>, banks = 0): Cel
     return { shape: 'cylinder', zones };
   }
 
+  if (p.steelFraction) coolant.nuclides = mixed(coolant.nuclides, TUBE['stainless-steel'], p.steelFraction * V.core / (V.cool + p.steelFraction * V.core));
   const cell = across / p.rodCount, passage = V.cool / p.activeHeight / p.rodCount * 1e4;
   const zones: CellZone[] = [...pin.map(l => ({ outer: l.outer, material: l.material }))];
   const wet = Math.sqrt(rod * rod + passage / Math.PI);
@@ -260,39 +290,59 @@ export function cellOf(p: LatticeParams, s: Required<CoreState>, banks = 0): Cel
   return { shape: 'cylinder', zones };
 }
 
+/** `a` with `share` of its room taken by `b`. */
+function mixed(a: Record<string, number>, b: Record<string, number>, share: number): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const n in a) out[n] = a[n] * (1 - share);
+  for (const n in b) out[n] = (out[n] ?? 0) + b[n] * share;
+  return out;
+}
+
 /** The core as it is at the start. */
 function reference(p: LatticeParams): Required<CoreState> {
   const coolantTemp = p.refCoolantTemp ?? 580;
   return {
     fuelTemp: p.refFuelTemp, coolantDensity: p.refModeratorDensity, coolantTemp,
     moderatorTemp: p.refModeratorTemp ?? coolantTemp, separateDensity: p.refSeparateDensity ?? 1000, boronPpm: 0,
+    aroundDensity: p.refAroundDensity ?? p.refModeratorDensity, fuelStretch: 1, widthStretch: 1,
   };
+}
+
+/** What stands round the core. */
+function surroundings(p: LatticeParams, s: Required<CoreState>): CellMaterial {
+  if (p.reflectorSteel === undefined) return { temperature: s.moderatorTemp, nuclides: GRAPHITE };
+  const coolant: Record<string, number> = { He4: GAS };
+  for (const [n, a] of Object.entries(liquidAtoms(p.coolant ?? 'water', p.heavyWaterFraction ?? 0))) if (a * s.aroundDensity > 0) coolant[n] = a * s.aroundDensity / 1000 * AVOGADRO / 1000;
+  return { temperature: s.coolantTemp, nuclides: mixed(coolant, TUBE['stainless-steel'], p.reflectorSteel) };
 }
 
 /** The core worked out from nothing, which takes tens of milliseconds. */
 export function solveCore(p: LatticeParams, state: Partial<CoreState>, banks = 0) {
   const s = { ...reference(p), ...state }, { smeared, kInf } = solveCell(cellOf(p, s, banks));
   const thickness = (p.reflectorThickness ?? 0) * 100;
-  const around = thickness > 0
-    ? { thickness, material: plainMaterial({ temperature: s.moderatorTemp, nuclides: GRAPHITE }, thickness) } : undefined;
-  const sphere = equivalentSphere(p.coreDiameter / 2 * 100, p.activeHeight * 100);
-  return { kInf, beta: smeared.beta, lambda: smeared.lambda, sphere, smeared, around };
+  const around = thickness > 0 ? { thickness, material: plainMaterial(surroundings(p, s), thickness) } : undefined;
+  // cm
+  const radius = p.coreDiameter / 2 * 100 * s.widthStretch, height = p.activeHeight * 100 * s.fuelStretch;
+  return { kInf, beta: smeared.beta, lambda: smeared.lambda, radius, height, sphere: equivalentSphere(radius, height), smeared, around };
 }
 
 const reactivity = (k: number): number => 1 - 1 / k;
 function solveReactivity(p: LatticeParams, s: Partial<CoreState>, banks = 0): number {
   const c = solveCore(p, s, banks);
-  return reactivity(wholeCore(c.smeared, c.sphere, c.around, false).k);
+  return reactivity(c.around ? cylinderK(c.smeared, c.radius, c.height, c.around) : wholeCore(c.smeared, c.sphere, undefined, false).k);
 }
 
 // --- Reading it off as the plant runs ---------------------------------------
+
+/** What is taken together with coolant density, one thing at a time. */
+const APART = ['coolantTemp', 'moderatorTemp', 'boronPpm', 'separateDensity', 'aroundDensity', 'fuelStretch', 'widthStretch'] as const;
 
 /**
  * Reactivity as a table that is worked out where the plant goes, and kept.
  *
  * Fuel temperature and coolant density are taken together. Each other thing (the
  * temperatures of coolant and moderator, boron, the density of the water outside
- * the channels) is taken together with coolant density and added to that, which
+ * the channels or of the coolant round the core, its length and width) is taken together with coolant density and added to that, which
  * leaves out how two of those change what the other does. Between points it goes
  * by cubics that meet with the same slope.
  */
@@ -307,7 +357,7 @@ class ReactivityTable {
 
   at(s: CoreState): number {
     let rho = this.look('fuelTemp', s.fuelTemp, s.coolantDensity);
-    for (const what of ['coolantTemp', 'moderatorTemp', 'boronPpm', 'separateDensity'] as const) {
+    for (const what of APART) {
       const x = s[what], x0 = this.ref[what];
       if (x !== undefined && x !== x0) rho += this.look(what, x, s.coolantDensity) - this.look(what, x0, s.coolantDensity);
     }
@@ -335,8 +385,8 @@ class ReactivityTable {
  */
 export class LatticeConstants {
   readonly chi: Float64Array;
-  /** What stands round the core, as it is at the start; undefined, nothing. */
-  readonly around?: FewGroup;
+  private outside?: ArrayLike<number>;
+  private round = new Map<number, FewGroup>();
   private known = new Map<string, FewGroup>();
   private ref: Required<CoreState>;
   private dense: number;
@@ -347,16 +397,31 @@ export class LatticeConstants {
     const core = solveCore(p, this.ref), whole = wholeCore(core.smeared, core.sphere, core.around, false);
     this.leaning = whole.flux.map((x, g) => x / core.smeared.flux[g]);
     this.chi = collapseSpectrum(core.smeared.chi);
-    if (core.around) this.around = collapse(core.around.material, whole.outside!);
+    if (core.around) this.outside = whole.outside!;
   }
 
-  /** With each of `banks` (in banks' worth of rods, as BANK) in turn. */
+  /** What stands round the core, where that is its coolant at this density, kg/m³. */
+  around(density = this.ref.aroundDensity): FewGroup {
+    const { p } = this, out = new Float64Array(FEW_LENGTH), { to, from } = POINTS.aroundDensity;
+    if (!this.outside) throw new Error('[Lattice] nothing stands round this core');
+    weigh(p.reflectorSteel === undefined ? 0 : to(density), true, (i, weight) => {
+      let found = this.round.get(i);
+      if (!found) {
+        const s = { ...this.ref, ...(p.reflectorSteel === undefined ? {} : { aroundDensity: from(i) }) };
+        this.round.set(i, found = collapse(plainMaterial(surroundings(p, s), p.reflectorThickness! * 100), this.outside!));
+      }
+      for (let k = 0; k < FEW_LENGTH; k++) out[k] += weight * found[k];
+    });
+    return out;
+  }
+
+  /** One cell of it, with each of `banks` (in banks' worth of rods, as BANK) in turn. */
   at(s: CoreState, banks: number[]): FewGroup[] {
     const sum = new Float64Array(FEW_LENGTH), density = s.coolantDensity;
     this.add(sum, 1, 'fuelTemp', s.fuelTemp, density);
-    for (const what of ['coolantTemp', 'moderatorTemp', 'boronPpm', 'separateDensity'] as const) {
+    for (const what of APART) {
       const x = s[what], x0 = this.ref[what];
-      if (x !== undefined && x !== x0) { this.add(sum, 1, what, x, density); this.add(sum, -1, what, x0, density); }
+      if (what !== 'aroundDensity' && x !== undefined && x !== x0) { this.add(sum, 1, what, x, density); this.add(sum, -1, what, x0, density); }
     }
     return banks.map(b => {
       const out = sum.slice();
@@ -389,7 +454,7 @@ function look(what: keyof typeof POINTS, x: number, density: number, dense: numb
   take: (weight: number, at: () => Partial<CoreState>, banks: number, key: string) => void): void {
   const { to, from } = POINTS[what];
   if (!(density >= 0) || !isFinite(density) || !isFinite(to(x))) throw new Error(`[Lattice] nothing is known for ${what} ${x} and ${density} kg/m³ of coolant`);
-  weigh(10 * Math.sqrt(density / dense), true, (j, down) => weigh(to(x), what === 'separateDensity', (i, along) => {
+  weigh(10 * Math.sqrt(density / dense), true, (j, down) => weigh(to(x), what === 'separateDensity' || what === 'aroundDensity', (i, along) => {
     const at = (): Partial<CoreState> => ({ ...(what === 'banks' ? {} : { [what]: from(i) }), coolantDensity: dense * (j / 10) ** 2 });
     take(down * along, at, what === 'banks' ? from(i) : 0, `${what} ${i} ${j}`);
   }));
@@ -402,6 +467,9 @@ const POINTS = {
   moderatorTemp: { to: (T: number) => T / 150, from: (i: number) => 150 * i },
   boronPpm: { to: (x: number) => x / 1000, from: (i: number) => 1000 * i },
   separateDensity: { to: (d: number) => 10 * Math.sqrt(d / 1000), from: (i: number) => 1000 * (i / 10) ** 2 },
+  aroundDensity: { to: (d: number) => 5 * Math.sqrt(d / 1000), from: (i: number) => 1000 * (i / 5) ** 2 },
+  fuelStretch: { to: (x: number) => (x - 1) * 200, from: (i: number) => 1 + i / 200 },
+  widthStretch: { to: (x: number) => (x - 1) * 200, from: (i: number) => 1 + i / 200 },
   banks: { to: (b: number) => 2 * Math.log2(1 + b), from: (i: number) => 2 ** (i / 2) - 1 },
 } satisfies Partial<Record<keyof CoreState | 'banks', { to(x: number): number; from(i: number): number }>>;
 

@@ -38,6 +38,9 @@ import {
   scaleComposition, totalMass as ncgTotalMass,
 } from './gas-properties';
 import { deriveNeutronics, deriveControlRodWorth, LatticeParams } from './lattice';
+import { coolantOf } from './coolant';
+import { coreStretch, type CoreExpansion } from './operators/core-expansion';
+import { STEEL_PIN_PRESSURE } from './operators/steel-pins';
 import {
   computeReactivityComponents, U238_SF_YIELD, IRRADIATED_FUEL_SOURCE_PER_KG_HM,
   DEFAULT_STARTUP_SOURCE_RATE, normalizedNeutronSource, massWeightedTemp, coreCoolantAggregate,
@@ -1261,7 +1264,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             cladThickness: geo!.cladThickness,
             rodOuterArea: geo!.rodOuterArea * f,
             fuelMaterial: coreFuelMaterial(component),
-            cladMaterial: 'zircaloy',
+            cladMaterial: coreCladMaterial(component),
             gap: coreFuelGap(component),
           },
         });
@@ -1271,7 +1274,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         // released to coolant).
         const cladNode = state.thermalNodes.get(cell.matrixNodeId);
         if (cladNode) {
-          cladNode.oxidation = {
+          const steel = coreCladMaterial(component) === 'stainless-steel';
+          if (!steel) cladNode.oxidation = {
             oxidizedFraction: 0,
             totalZrMass: cladNode.mass,
             associatedCoolantNode: cellCoolant,
@@ -1291,7 +1295,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             hydraulicDiameter: geo!.flowHydraulicDiameter, roughness: ROUGHNESS_DRAWN_TUBING,
             fuelVolume: pellets * f, cladVolume: (geo!.rodCrossSection * activeH - pellets) * f, damage: 0,
             rodDiameter: geo!.rodDiameter, cladThickness: geo!.cladThickness, burst: 0, ballooned: 0, gapOwed: 0,
-            pinPressure: PIN_PRESSURE_SHARE * ratedPressure(component, plantState),
+            pinPressure: steel ? STEEL_PIN_PRESSURE : PIN_PRESSURE_SHARE * ratedPressure(component, plantState),
+            ...(steel ? { steel } : {}),
           };
         }
       }
@@ -1349,6 +1354,8 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
             const fuel = state.thermalNodes.get(cell.fuelNodeId), clad = state.thermalNodes.get(cell.matrixNodeId);
             if (fuel) {
               fuel.initialMass = fuel.mass;
+              // (steel-clad pins stop the run before they go anywhere: steel-pins.ts)
+              if (coreCladMaterial(component) === 'stainless-steel') continue;
               fuel.relocatesTo = `${id}-corium`;
               // In-vessel melt outgasses into the core coolant, as the fuel
               // does (no releaseTo); createMcciNodes adds the debris bed
@@ -4069,8 +4076,8 @@ function coolantRoom(component: PlantComponent, volume: number, boreRadius: numb
       Math.PI * (reflector * reflector - bed * bed) * activeHeight;
     what = 'pebbles and reflector';
   } else {
-    const { rodCrossSection, activeHeight } = coreRodGeometry(component);
-    solid = rodCrossSection * activeHeight;
+    const { rodCrossSection, activeHeight, coreArea } = coreRodGeometry(component);
+    solid = (rodCrossSection + (c.steelFraction ?? 0) * coreArea) * activeHeight;
     what = 'fuel rods';
   }
   if (!(solid < volume)) {
@@ -4115,7 +4122,10 @@ export function coreRodGeometry(component: PlantComponent) {
       `count or diameter, or widen the core.`
     );
   }
-  const freeFlowArea = coreArea - rodCrossSection;
+  // (the steel of the boxes round bundles is in the way; its own surface is not counted)
+  const boxes = (vessel.steelFraction ?? 0) * coreArea;
+  if (!(boxes >= 0 && boxes < 0.9 * (coreArea - rodCrossSection))) throw new Error(`[Factory] Core '${component.id}': steel taking ${vessel.steelFraction} of the core leaves no room for coolant between its rods`);
+  const freeFlowArea = coreArea - rodCrossSection - boxes;
   // Rods plus the wall around them. The wall is a rounding error against thousands
   // of rods but costs nothing to include.
   const wettedPerimeter = rodCount * Math.PI * rodDiameter + 2 * Math.PI * coreRadius;
@@ -4309,7 +4319,7 @@ function createThermalNodesFromCore(
   // re-evaluated every step from there (specificHeatModel on the node,
   // rodConduction on the fuel-clad connection).
   const fuelMaterial = coreFuelMaterial(component);
-  const fuelDensity = SOLID_DENSITY[fuelMaterial];
+  const fuelDensity = SOLID_DENSITY[fuelMaterial], cladMaterial = coreCladMaterial(component);
   const fuelStartT = startsShutDown(vessel) ? vessel.fluid?.temperature ?? 620 : vessel.fuelTemperature || 900;
 
   const fuelMass =
@@ -4335,24 +4345,23 @@ function createThermalNodesFromCore(
     ...fuelMelting(fuelMaterial),
   });
 
-  // Cladding node (Zircaloy). Starts at the coolant temperature: the clad's
+  // Cladding node. Starts at the coolant temperature: the clad's
   // thermal time constant against the coolant is well under a second, so any
   // other choice just injects a startup transient.
   const cladMass =
     Math.PI * geo.cladThickness * (geo.rodDiameter - geo.cladThickness) *
-    geo.activeHeight * geo.rodCount * SOLID_DENSITY['zircaloy'];
+    geo.activeHeight * geo.rodCount * SOLID_DENSITY[cladMaterial];
   nodes.push({
     id: cell.matrixNodeId,
     label: `${component.label || 'Core'} Cladding${where}`,
     temperature: cladStartT,
     mass: cladMass * f,
-    ...solidNodeProperties('zircaloy', cladStartT),
+    ...solidNodeProperties(cladMaterial, cladStartT),
     characteristicLength: geo.cladThickness,
     surfaceArea: geo.rodOuterArea * f,
     heatGeneration: 0,
     maxTemperature: 1500,
-    meltingPoint: 2100,       // Zircaloy
-    latentHeatFusion: 225e3,  // J/kg
+    ...(cladMaterial === 'zircaloy' ? { meltingPoint: 2100, latentHeatFusion: 225e3 } : { meltingPoint: 1700, latentHeatFusion: 250e3 }),
   });
   }
 
@@ -4364,6 +4373,29 @@ function createThermalNodesFromCore(
 // inserted rods leave this much subcriticality at the initial conditions
 // (~1000 pcm, a typical tech-spec minimum).
 const DEFAULT_SHUTDOWN_MARGIN = 0.01;
+
+/** What the rods of a core are clad in. */
+function coreCladMaterial(component: PlantComponent): 'zircaloy' | 'stainless-steel' {
+  return (component as any).cladMaterial ?? 'zircaloy';
+}
+
+/** What is counted as round a core that stands in metal: half a metre (half as much again adds little), a fifth of it steel. A choice. */
+const METAL_ROUND_CORE = 0.5, STEEL_ROUND_CORE = 0.2;
+
+/** What the size of a core of rods in metal follows; undefined for any other core. */
+function metalCoreExpansion(component: PlantComponent, state: SimulationState, fuelTemp: number, outletTemp: number): CoreExpansion | undefined {
+  const core = component as any, own = state.flowNodes.get(component.id);
+  if (core.fuelForm === 'pebbles' || !own?.fluid.coolant) return undefined;
+  const around = state.flowNodes.get(core.containedBy);
+  if (!around) throw new Error(`[Factory] Core '${component.id}' stands in ${coolantOf(own).name}, and has to stand in a vessel of it`);
+  const bottom = own.elevation + (core.coreBottomElevation ?? 0.5) - around.elevation;
+  return {
+    fuel: coreFuelMaterial(component), plateNodeId: `${component.id}-plate`, aroundNodeId: around.id,
+    bottom, top: bottom + coreCylinder(component).activeHeight,
+    refFuel: fuelTemp, refPlate: around.fluid.temperature, refOutlet: outletTemp,
+  };
+}
+
 
 /**
  * Whether a core is built shut down: the player set the rods instead of asking
@@ -4428,6 +4460,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   // honor a typed-in slope.
   let derivedCoeffs: ReturnType<typeof deriveNeutronics> | null = null;
   let latticeParams: LatticeParams | null = null;
+  let expansion: CoreExpansion | undefined;
   let poisonWorth = 0;
   let excessReactivity = vessel.excessReactivity ?? 0;
   const grid = coreGrid(component as any);
@@ -4441,6 +4474,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     const rodDiameterM = (vessel.rodDiameter ?? 9.5) / 1000;
     const rodCount = vessel.actualFuelRodCount ?? 38000;
     const { diameter: coreDiameter, activeHeight } = coreCylinder(component);
+    expansion = state && metalCoreExpansion(component, state, fuelNode?.temperature ?? 900, coreCoolant?.temperature ?? 700);
     // The density of the coolant's liquid and vapour (fluid.mass excludes
     // gas): a helium coolant does next to nothing to neutrons, so a gas-filled
     // core carries only its trace of steam here.
@@ -4462,10 +4496,16 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
         grainDiameter: 0.0005, // TRISO kernel
         solidModeratorVolume: pebbleGeo!.solidModeratorVolume,
         refModeratorTemp: state && massWeightedTemp(coreCells(coreGrid(component as any)).map(c => c.matrixNodeId), state, 'the pebbles'),
-      } : { cladThickness: coreRodGeometry(component).cladThickness }),
+      } : {
+        cladThickness: coreRodGeometry(component).cladThickness,
+        ...(vessel.cladMaterial !== undefined ? { cladMaterial: vessel.cladMaterial } : {}),
+        ...(vessel.plutonium ? { plutonium: vessel.plutonium } : {}),
+        ...(vessel.steelFraction ? { steelFraction: vessel.steelFraction } : {}),
+      }),
       ...(coolantNode?.fluid.coolant !== undefined ? { coolant: coolantNode.fluid.coolant } : {}),
       refCoolantTemp: coreCoolant?.temperature,
       reflectorThickness: vessel.reflectorThickness ?? 0,
+      ...(expansion ? { reflectorThickness: METAL_ROUND_CORE, reflectorSteel: STEEL_ROUND_CORE, refAroundDensity: coreStretch({ expansion } as NeutronicsState, state!, 0, 0).aroundDensity } : {}),
     };
     if (lattice) latticeParams = lattice;
     derivedCoeffs = deriveNeutronics(latticeParams);
@@ -4476,7 +4516,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
       if (!state) throw new Error(`[Factory] Core '${component.id}' is in parts, and there is no plant yet to read them from`);
       const banks = checkRodBanks(vessel.rodBanks, grid.nRings, component.id);
       const made: NeutronicsState = {
-        coreId: component.id, latticeParams, poisonWorth: 0, nominalPower, controlRodWorth, controlRodPosition: 1,
+        coreId: component.id, latticeParams, ...(expansion ? { expansion } : {}), poisonWorth: 0, nominalPower, controlRodWorth, controlRodPosition: 1,
         promptNeutronLifetime: vessel.promptNeutronLifetime ?? derivedCoeffs.promptNeutronLifetime,
         delayedNeutronFraction: derivedCoeffs.delayedNeutronFraction, precursorDecayConstant: derivedCoeffs.precursorDecayConstant,
         coolantNodeIds: [...grid.gasNodeIds], ...(isPebbleBed ? {} : { coolantShares: coolantSharesOf(component) }),
@@ -4697,6 +4737,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     // does not, that comes out of the lattice with everything else.
     ...(state ? solidModeratorFeedback(component, state) : {}),
     latticeParams: latticeParams ?? undefined,
+    ...(expansion && latticeParams ? { expansion } : {}),
     poisonWorth: latticeParams ? poisonWorth : undefined,
     ...(parts ? { regions: parts.regions } : {}),
     refFuelTemp,

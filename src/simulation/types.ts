@@ -15,6 +15,7 @@ import type { SurfaceWaterState } from './operators/surface-water';
 import type { GasComposition } from './gas-properties';
 import type { FpMoles } from './fission-products';
 import type { LatticeParams } from './lattice';
+import type { CoreExpansion } from './operators/core-expansion';
 import type { StructuralMaterial } from './materials';
 import type { FuelKey } from './fuels';
 import type { SolidMaterial, FuelGap } from './solid-properties';
@@ -311,6 +312,8 @@ export interface ThermalNode {
    *  its rods can stand at temperature is used up, 1 being when half are down
    *  (operators/rod-collapse.ts). Areas m2, lengths m, volumes m3. */
   rodBundle?: {
+    /** Clad in steel: steel-pins.ts follows it and not the zircaloy models. */
+    steel?: true;
     coreId: string; cladNodeId: string; flowNodeId: string;
     /** In a core of several cells (core-rods.ts): the end of this one's ids, the
      *  fuel node of the cell under it, and how much of it still stands. The rest
@@ -1590,6 +1593,8 @@ export interface NeutronicsState {
   // temperature and coolant density every step - no linearization, no
   // reference-point bookkeeping. Treat as immutable (shared across clones).
   latticeParams?: LatticeParams;
+  /** For a fast core: what its size follows (core-expansion.ts). */
+  expansion?: CoreExpansion;
 
   // Burnable poison worth (Δk/k, >= 0), constant. Only used with
   // latticeParams: subtracted from the lattice reactivity. Sized at build
@@ -1658,6 +1663,8 @@ export interface NeutronicsState {
     boron?: number;                 // Soluble boron (density-weighted)
     moderatorTemp?: number;         // Solid moderator (graphite matrix) feedback
     reflectorTemp?: number;         // Reflector feedback - POSITIVE in a graphite core
+    /** The fuel lengthening, the core widening, and what stands round it thinning */
+    expansion?: number;
     together?: number;              // All but excess and rods, where a core in regions cannot tell them apart
   };
 

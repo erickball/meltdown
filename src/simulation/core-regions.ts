@@ -13,6 +13,7 @@
  */
 import { GROUPS, GROUP_ENERGY } from './neutron-data';
 import type { Smeared } from './lattice-cell';
+import { equivalentSphere, wholeCore } from './core-leakage';
 
 /** eV, where the few groups part. Only the last is thermal. */
 const CUTS = [2.231e6, 8.21e5, 1.11e5, 5530, 48.052, 4, 0.625];
@@ -342,4 +343,18 @@ function solveSmall(A: number[][], b: number[]): number[] {
   for (let c = m - 1; c >= 0; c--) { for (let k = c + 1; k < m; k++) x[c] -= A[c][k] * x[k]; x[c] /= A[c][c]; }
   const top = Math.max(...x.map(Math.abs));
   return x.map(v => v / top);
+}
+
+/**
+ * k of a cylinder `radius` by `height` cm, one material all through, in two
+ * dimensions. A sphere that leaks as much (core-leakage.ts) is as good where
+ * nothing stands round the core. Where something does, what it sends back is not
+ * the same all round, and a sphere is 1% out for a tall bed in graphite and 8%
+ * for a flat core in lead. It still gives the flux the few groups are averaged over.
+ */
+export function cylinderK(core: Smeared, radius: number, height: number, reflector: { thickness: number; material: Smeared }): number {
+  const { flux, outside } = wholeCore(core, equivalentSphere(radius, height), reflector, false);
+  const inside = collapse(core, flux), around = collapse(reflector.material, outside!), mesh = makeMesh(radius, height, [0, 1], [0, 1], reflector.thickness);
+  const K = new Multiplication(mesh, mesh.places.map(p => typeof p === 'object' ? inside : around), collapseSpectrum(core.chi));
+  return settle(x => K.apply(x), mesh.share).k;
 }
