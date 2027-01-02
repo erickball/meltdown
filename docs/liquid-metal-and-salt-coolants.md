@@ -364,8 +364,8 @@ something usable and its own tests.
 | 0 | **Groundwork (done 2027-01-01).** Coolant on the node; water behind the interface; guards and limits taken from the fluid; water-only parts refuse others | Nothing visible. Every preset bit-identical | ~1500, in 40+ files | Conflicts with other branches; lost speed |
 | 1 | **Loops without a reactor.** Nitrate, and lead's and FLiBe's tables for tests; new heat transfer; coolant picker; the stop on leaks | A helium reactor with molten-salt storage | ~2000 | Silent water assumptions missed. Run every rig with every fluid, above and below 647 K |
 | 2 | **Freezing and trace heating (done 2027-01-01)** | Loops that freeze in a blackout | ~800 | Flow shutting off smoothly as it freezes |
-| 3 | **FLiBe and pebbles.** Coolant terms in the lattice; salt pebble bed; floating pebbles | A salt-cooled pebble reactor with a nitrate loop | ~1200 | Calibrating reactivity on thin data |
-| 4 | **Leaks that do not burn.** Spill beds; water flashing into hot salt or lead | Tube breaks and pipe breaks run on | ~1500 | Steam crossing between the two gas bookkeepings |
+| 3 | **FLiBe and pebbles (built 2027-01-01).** Salt in the vessel and the pebble bed | A salt-cooled pebble reactor with a nitrate loop | ~1200 | Calibrating reactivity on thin data |
+| 4 | **Leaks that do not burn.** Spill beds; floating pebbles; water flashing into hot salt or lead | Tube breaks and pipe breaks run on | ~1500 | Steam crossing between the two gas bookkeepings |
 | 5 | **Lead and fast neutronics.** The fast model with expansion; liquid on the once-through shell | A lead-cooled fast reactor | ~2500 | A believable fast k from geometry; the once-through shell |
 | 6 | **Sodium and NaK.** Pool vessel, EM pumps, boiling, void by position | An EBR-II-like plant and its 1986 tests | ~2500 | Boiling and reactivity together |
 | 7 | **Sodium chemistry.** Water reaction, pool fire, spray fire | Steam generator leaks and sodium fires | ~1500 | Fast heat release in small gas spaces |
@@ -401,6 +401,38 @@ metals, and their solid heat capacities, are from memory.
 On the way: at the tiny vapour pressure of a salt near freezing, rounding in
 `critical-flow.ts` choked full pipes at random, so loops within some 30 K of
 freezing surged. Liquid that cannot flash no longer goes through that calculation.
+
+**Phase 3:** a reactor vessel and a core of pebbles can hold FLiBe, from the builder
+too. Rods in salt, and pebbles in anything else, are refused. The bed passes heat to
+the salt by Wakao's law and conducts through it, without radiation. Reactivity is the
+general core physics (`docs/core-physics.md`), with nothing fitted to salt: its
+library has no Monte Carlo case of pebbles in FLiBe to check k against (the nearest,
+another graphite lattice in FLiBe, comes out about 1% low).
+
+The example plant is `fhr.json`, the size of the Mark 1 FHR design: 236 MWt, FLiBe
+in at 600 C and out at 700, two exchangers in series to nitrate at 550 C, and the
+tanks and turbine of `htgr-salt.json`. In a blackout with no trace heating the salt
+goes round by itself: its coldest dips to about 553 C in the first quarter of an hour,
+and from the second hour to the fourth (as far as it was run) it lies between 592 and
+630. At a quarter of an hour some 6 MW goes through the exchangers to the nitrate, and
+1 MW from bare metal to the building; the nitrate passes it on to the boiler's water and
+through the unlagged tanks to the air. Its cold line starts to freeze after 3.6 hours.
+
+What it found in code every plant uses, now corrected for all of them:
+- Gas diffused along a path whatever stood in it. A speck of xenon in the full core
+  changed places with argon a metre of salt away, and the bubble that made rang the
+  stiff salt until a pipe burst. It now takes gas at both ends of the path.
+- Aerosol in such a speck plated out onto the whole floor of the node in less than a
+  step. The limit on how much gas a step can take was not applied to the deposit, so
+  fission products were made from nothing; `prompt-crit` had some too.
+The first moves the other plants by 1e-6 or less, but for `bwr` (a feed pump's dip in
+the first seconds) and `meltdown-demo` (the phase of its sloshing).
+
+Not modelled: pebbles floating (they rest on the bottom as in helium), tritium,
+fission products dissolving in the salt (they ride its gas, and would open a bubble
+in a full node if much fuel failed), FLiBe's own activation, and a vessel cooler for
+decay heat. Any break that lets salt or pebbles out lets in air, which still stops
+the run, so floating pebbles go with phase 4.
 
 **Left from phase 0**, when a plant can first be given another liquid: the
 factory, the construction side and the drawing still look up water. Steam made by

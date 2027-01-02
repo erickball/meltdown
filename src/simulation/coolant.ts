@@ -238,3 +238,16 @@ export function requireSameCoolant(from: FlowNode, to: FlowNode, what: string): 
       `What happens next is not modelled, so the run stops here.`);
   }
 }
+
+/** Liquid volume fraction of a node (what fillLevel means). */
+export function liquidVolumeFraction(node: FlowNode): number {
+  const coolant = coolantOf(node);
+  const f = node.fluid;
+  if (f.phase === 'liquid') return 1;
+  if (f.phase === 'vapor') return 0;
+  const rho_f = coolant.saturatedLiquidDensity(f.temperature);
+  const liquidVolume = (f.mass * (1 - f.quality)) / rho_f;
+  // fillLevel is defined on [0,1]; table roundoff can put the ratio a hair
+  // outside, which is not a physical statement worth preserving
+  return Math.min(1, Math.max(0, liquidVolume / node.volume));
+}

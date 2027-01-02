@@ -15,6 +15,7 @@ import bwrPresetData from './presets/bwr.json';
 import htgrPresetData from './presets/htgr.json';
 import htgrBraytonPresetData from './presets/htgr-brayton.json';
 import htgrSaltPresetData from './presets/htgr-salt.json';
+import fhrPresetData from './presets/fhr.json';
 import xe100PresetData from './presets/xe100.json';
 import xe100SboPresetData from './presets/xe100-sbo.json';
 import xe100DlofcPresetData from './presets/xe100-dlofc.json';
@@ -3423,6 +3424,13 @@ function init() {
           'Cold salt at 295 C is pumped through four exchangers in series to a hot tank at 550 C, and ' +
           'a second pump takes it from there to the steam generator. The turbine runs off the tank and ' +
           'not the reactor: scram, and it makes full power for about another 35 minutes.',
+      },
+      {
+        label: 'FLiBe Pebble Bed', data: fhrPresetData,
+        tooltip: 'A 236 MWt pebble bed cooled by molten FLiBe at 2 bar, in at 600 C and out at 700 C, ' +
+          'about the size of the Mark 1 FHR design. Two exchangers pass its heat to nitrate salt, ' +
+          'and hot and cold tanks of that feed the steam generator. FLiBe freezes at 459 C, so its ' +
+          'pipes have trace heating. A leak of it stops the run for now.',
       },
       {
         label: 'Xe-100', data: xe100PresetData,
