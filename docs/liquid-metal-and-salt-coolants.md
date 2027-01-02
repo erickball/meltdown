@@ -414,11 +414,14 @@ another graphite lattice in FLiBe, comes out about 1% low).
 The example plant is `fhr.json`, the size of the Mark 1 FHR design: 236 MWt, FLiBe
 in at 600 C and out at 700, one counterflow exchanger to nitrate at 550 C, and the
 tanks and turbine of `htgr-salt.json`. In a blackout with no trace heating the salt
-goes round by itself: its coldest dips to about 553 C in the first quarter of an hour,
-and from the second hour to the fourth (as far as it was run) it lies between 592 and
-630. At a quarter of an hour some 6 MW goes through the exchangers to the nitrate, and
-1 MW from bare metal to the building; the nitrate passes it on to the boiler's water and
-through the unlagged tanks to the air. Its cold line starts to freeze after 3.6 hours.
+goes round by itself and its coldest dips to about 570 C in the first minutes. The
+boiler boils dry, and its salt, which no longer moves, freezes from about an hour and a
+half in. After that the reactor's heat has only the nitrate in the exchanger and its
+pipes, bare metal and the building to go to: the FLiBe evens out between 638 and 670 C
+and was still there at 3.75 hours, with the fuel near 670 C. (With the old boiling
+shell the cold line froze after 3.6 hours instead. Nitrate in the exchanger stands at
+some 655 C through this, well past the 600 C at which it starts to break down; the run
+says so, and nothing is modelled of it.)
 
 What it found in code every plant uses, now corrected for all of them:
 - Gas diffused along a path whatever stood in it. A speck of xenon in the full core
@@ -447,6 +450,14 @@ once-through boiler making 125 bar steam at about 527 C, and the Xe-100's feed t
 | `fhr.json` | 234 MW | 95 MWe (was 57) | 342 to 550 C | 41% |
 
 (The electricity is the generator's, with no pumps or circulator taken off.)
+
+Two faults in the pressure solve came out on the way. Tripping the FLiBe pump tore the
+core open: a long step gave it 1% less heat than the solve reckoned with, which in a
+liquid this stiff was 2 bar, all it had, and the next step drove 3800 kg/s into the gap.
+The step control weighed the error as mass and saw nothing; it now looks at the pressure
+too, in nodes full of salt or metal (`strain` in `measureClosureError`). And a trace of
+salt in a pipe of gas, picograms, has an energy that is only rounding; it is now taken to
+be as warm as the gas.
 
 The feed has to be hot: nitrate freezes at 238 C here, and the feed comes in at 245.
 125 bar and not the Xe-100's 165, because the salt comes within some 20 K of the water
