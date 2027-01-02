@@ -745,62 +745,8 @@ export class ControlSystemOperator implements ConstraintOperator {
   // Sensors
   // ==========================================================================
 
-  /**
-   * Evaluate a measurement expression (see ControllerSignal).
-   *
-   * Every operator is total over its inputs except `ratio`, which is the one
-   * that can be handed a divisor the plant legitimately makes zero - a steam
-   * flow at startup, a level in an empty vessel. It throws rather than
-   * returning an infinity that would arrive at the PI as a NaN two lines
-   * later and freeze the loop silently. A ratio belongs on the SETPOINT,
-   * where the denominator is a constant.
-   */
-  private evaluateSignal(
-    state: SimulationState, sig: ControllerSignal, ctl: ControllerState
-  ): number {
-    const op = (sig as { op?: string }).op ?? 'signal';
-    switch (op) {
-      case 'signal': {
-        const leaf = sig as { kind: ControllerSensorKind; targetId: string };
-        return this.readSignalKind(state, leaf.kind, leaf.targetId, ctl);
-      }
-      case 'const':
-        return (sig as { value: number }).value;
-      case 'scale': {
-        const n = sig as { input: ControllerSignal; factor: number; offset?: number };
-        return this.evaluateSignal(state, n.input, ctl) * n.factor + (n.offset ?? 0);
-      }
-      default: {
-        const n = sig as { op: string; inputs: ControllerSignal[] };
-        if (!Array.isArray(n.inputs) || n.inputs.length === 0) {
-          throw new Error(`[ControlSystem] '${ctl.id}': '${op}' has no inputs`);
-        }
-        const v = n.inputs.map(i => this.evaluateSignal(state, i, ctl));
-        switch (op) {
-          case 'sum': return v.reduce((a, b) => a + b, 0);
-          case 'diff': return v.slice(1).reduce((a, b) => a - b, v[0]);
-          case 'product': return v.reduce((a, b) => a * b, 1);
-          case 'min': return Math.min(...v);
-          case 'max': return Math.max(...v);
-          case 'ratio': {
-            let r = v[0];
-            for (const d of v.slice(1)) {
-              if (Math.abs(d) < 1e-12) {
-                throw new Error(
-                  `[ControlSystem] '${ctl.id}': ratio divides by ${d} - a measurement the ` +
-                  `plant can legitimately zero (a shut steam line, an empty vessel) does not ` +
-                  `belong under a divisor. Put the ratio on the setpoint instead, where the ` +
-                  `denominator is a constant.`);
-              }
-              r /= d;
-            }
-            return r;
-          }
-          default:
-            throw new Error(`[ControlSystem] '${ctl.id}': unknown sensor operator '${op}'`);
-        }
-      }
-    }
+  private evaluateSignal(state: SimulationState, sig: ControllerSignal, ctl: ControllerState): number {
+    return evaluateControllerSignal(state, sig, ctl.id);
   }
 
   /**
@@ -845,78 +791,12 @@ export class ControlSystemOperator implements ConstraintOperator {
     return this.evaluateSignal(state, ctl.sensor, ctl);
   }
 
-  private readSignalKind(
-    state: SimulationState, kind: ControllerSensorKind, targetId: string, ctl: ControllerState
-  ): number {
-    switch (kind) {
-      case 'node-level': {
-        const node = this.getNode(state, targetId, ctl.id, 'sensor');
-        return nodeLiquidLevel(node);
-      }
-      case 'node-pressure':
-        return this.getNode(state, targetId, ctl.id, 'sensor').fluid.pressure;
-      case 'node-temperature':
-        return this.getNode(state, targetId, ctl.id, 'sensor').fluid.temperature;
-      case 'connection-flow':
-        return this.readConnectionFlow(state, targetId, ctl.id);
-      case 'reactor-power': {
-        const n = state.neutronics;
-        if (!n.coreId || n.nominalPower <= 0) {
-          throw new Error(`[ControlSystem] '${ctl.id}': reactor-power sensor but no core/neutronics present`);
-        }
-        return n.power / n.nominalPower;
-      }
-      case 'otsg-superheat-fraction': {
-        const node = this.getNode(state, targetId, ctl.id, 'sensor');
-        const cfg = node.otsg;
-        if (!cfg) {
-          throw new Error(
-            `[ControlSystem] '${ctl.id}': otsg-superheat-fraction sensor on '${targetId}', ` +
-            `which is not a moving-boundary boiler tube node (no otsg state). Point it at a ` +
-            `heat exchanger built with tubeModel 'moving-boundary'.`
-          );
-        }
-        // Evaluate the sections HERE rather than reading otsg.lastEval. That
-        // cache is written by the rate operator onto the solver's per-stage
-        // clones, so it never reaches the accepted state a controller runs
-        // on - a sensor reading it sees undefined forever and the loop sits
-        // frozen at its setpoint, which is exactly how this one first failed.
-        // The partition is solved from the node's totals, so the shared
-        // evaluation path can simply be rerun on the accepted state.
-        return evaluateOtsgSections(state, targetId, node).ev.sections[2].lengthFrac;
-      }
-      case 'otsg-outlet-temperature': {
-        const node = this.getNode(state, targetId, ctl.id, 'sensor');
-        if (!node.otsg) {
-          throw new Error(
-            `[ControlSystem] '${ctl.id}': otsg-outlet-temperature sensor on '${targetId}', ` +
-            `which is not a moving-boundary boiler tube node (no otsg state). Point it at a ` +
-            `heat exchanger built with tubeModel 'moving-boundary'.`
-          );
-        }
-        // Evaluated here for the same reason as the superheat fraction above.
-        return evaluateOtsgSections(state, targetId, node).ev.TSteamOut;
-      }
-      default:
-        throw new Error(`[ControlSystem] '${ctl.id}': unknown sensor kind '${kind}'`);
-    }
-  }
-
-
   private readConnectionFlow(state: SimulationState, connId: string, ctlId: string): number {
-    const conn = state.flowConnections.find(c => c.id === connId);
-    if (!conn) {
-      throw new Error(`[ControlSystem] '${ctlId}': flow connection '${connId}' not found`);
-    }
-    return conn.massFlowRate;
+    return readConnectionFlow(state, connId, ctlId);
   }
 
   private getNode(state: SimulationState, nodeId: string, ctlId: string, role: string): FlowNode {
-    const node = state.flowNodes.get(nodeId);
-    if (!node) {
-      throw new Error(`[ControlSystem] '${ctlId}': ${role} flow node '${nodeId}' not found`);
-    }
-    return node;
+    return getNode(state, nodeId, ctlId, role);
   }
 
   // ==========================================================================
@@ -1336,6 +1216,148 @@ export function primaryControllerSignal(
     if (leaf) return leaf;
   }
   return undefined;
+}
+
+/**
+ * Evaluate a measurement expression (see ControllerSignal).
+ *
+ * Every operator is total over its inputs except `ratio`, which is the one
+ * that can be handed a divisor the plant legitimately makes zero - a steam
+ * flow at startup, a level in an empty vessel. It throws rather than
+ * returning an infinity that would arrive at the PI as a NaN two lines
+ * later and freeze the loop silently. A ratio belongs on the SETPOINT,
+ * where the denominator is a constant.
+ */
+export function evaluateControllerSignal(
+  state: SimulationState, sig: ControllerSignal, ctlId: string
+): number {
+  const op = (sig as { op?: string }).op ?? 'signal';
+  switch (op) {
+    case 'signal': {
+      const leaf = sig as { kind: ControllerSensorKind; targetId: string };
+      return readSignalKind(state, leaf.kind, leaf.targetId, ctlId);
+    }
+    case 'const':
+      return (sig as { value: number }).value;
+    case 'scale': {
+      const n = sig as { input: ControllerSignal; factor: number; offset?: number };
+      return evaluateControllerSignal(state, n.input, ctlId) * n.factor + (n.offset ?? 0);
+    }
+    default: {
+      const n = sig as { op: string; inputs: ControllerSignal[] };
+      if (!Array.isArray(n.inputs) || n.inputs.length === 0) {
+        throw new Error(`[ControlSystem] '${ctlId}': '${op}' has no inputs`);
+      }
+      const v = n.inputs.map(i => evaluateControllerSignal(state, i, ctlId));
+      switch (op) {
+        case 'sum': return v.reduce((a, b) => a + b, 0);
+        case 'diff': return v.slice(1).reduce((a, b) => a - b, v[0]);
+        case 'product': return v.reduce((a, b) => a * b, 1);
+        case 'min': return Math.min(...v);
+        case 'max': return Math.max(...v);
+        case 'ratio': {
+          let r = v[0];
+          for (const d of v.slice(1)) {
+            if (Math.abs(d) < 1e-12) {
+              throw new Error(
+                `[ControlSystem] '${ctlId}': ratio divides by ${d} - a measurement the ` +
+                `plant can legitimately zero (a shut steam line, an empty vessel) does not ` +
+                `belong under a divisor. Put the ratio on the setpoint instead, where the ` +
+                `denominator is a constant.`);
+            }
+            r /= d;
+          }
+          return r;
+        }
+        default:
+          throw new Error(`[ControlSystem] '${ctlId}': unknown sensor operator '${op}'`);
+      }
+    }
+  }
+}
+
+function readSignalKind(
+  state: SimulationState, kind: ControllerSensorKind, targetId: string, ctlId: string
+): number {
+  switch (kind) {
+    case 'node-level': {
+      const node = getNode(state, targetId, ctlId, 'sensor');
+      return nodeLiquidLevel(node);
+    }
+    case 'node-pressure':
+      return getNode(state, targetId, ctlId, 'sensor').fluid.pressure;
+    case 'node-temperature':
+      return getNode(state, targetId, ctlId, 'sensor').fluid.temperature;
+    case 'connection-flow':
+      return readConnectionFlow(state, targetId, ctlId);
+    case 'reactor-power': {
+      const n = state.neutronics;
+      if (!n.coreId || n.nominalPower <= 0) {
+        throw new Error(`[ControlSystem] '${ctlId}': reactor-power sensor but no core/neutronics present`);
+      }
+      return n.power / n.nominalPower;
+    }
+    case 'valve-position': {
+      const v = state.components.valves.get(targetId);
+      if (!v) throw new Error(`[ControlSystem] '${ctlId}': valve '${targetId}' not found`);
+      return v.position;
+    }
+    case 'pump-speed': {
+      const p = state.components.pumps.get(targetId);
+      if (!p) throw new Error(`[ControlSystem] '${ctlId}': pump '${targetId}' not found`);
+      return p.effectiveSpeed;
+    }
+    case 'otsg-superheat-fraction': {
+      const node = getNode(state, targetId, ctlId, 'sensor');
+      const cfg = node.otsg;
+      if (!cfg) {
+        throw new Error(
+          `[ControlSystem] '${ctlId}': otsg-superheat-fraction sensor on '${targetId}', ` +
+          `which is not a moving-boundary boiler tube node (no otsg state). Point it at a ` +
+          `heat exchanger built with tubeModel 'moving-boundary'.`
+        );
+      }
+      // Evaluate the sections HERE rather than reading otsg.lastEval. That
+      // cache is written by the rate operator onto the solver's per-stage
+      // clones, so it never reaches the accepted state a controller runs
+      // on - a sensor reading it sees undefined forever and the loop sits
+      // frozen at its setpoint, which is exactly how this one first failed.
+      // The partition is solved from the node's totals, so the shared
+      // evaluation path can simply be rerun on the accepted state.
+      return evaluateOtsgSections(state, targetId, node).ev.sections[2].lengthFrac;
+    }
+    case 'otsg-outlet-temperature': {
+      const node = getNode(state, targetId, ctlId, 'sensor');
+      if (!node.otsg) {
+        throw new Error(
+          `[ControlSystem] '${ctlId}': otsg-outlet-temperature sensor on '${targetId}', ` +
+          `which is not a moving-boundary boiler tube node (no otsg state). Point it at a ` +
+          `heat exchanger built with tubeModel 'moving-boundary'.`
+        );
+      }
+      // Evaluated here for the same reason as the superheat fraction above.
+      return evaluateOtsgSections(state, targetId, node).ev.TSteamOut;
+    }
+    default:
+      throw new Error(`[ControlSystem] '${ctlId}': unknown sensor kind '${kind}'`);
+  }
+}
+
+
+function readConnectionFlow(state: SimulationState, connId: string, ctlId: string): number {
+  const conn = state.flowConnections.find(c => c.id === connId);
+  if (!conn) {
+    throw new Error(`[ControlSystem] '${ctlId}': flow connection '${connId}' not found`);
+  }
+  return conn.massFlowRate;
+}
+
+function getNode(state: SimulationState, nodeId: string, ctlId: string, role: string): FlowNode {
+  const node = state.flowNodes.get(nodeId);
+  if (!node) {
+    throw new Error(`[ControlSystem] '${ctlId}': ${role} flow node '${nodeId}' not found`);
+  }
+  return node;
 }
 
 /**

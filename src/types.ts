@@ -1,3 +1,4 @@
+import type { TripLogicConfig } from './simulation/trip-logic';
 import type { ScenarioSpec } from './simulation/scenario-types';
 import type { TerrainSpec } from './terrain-types';
 // Physical units (all SI)
@@ -106,6 +107,7 @@ export type ComponentType =
   | 'building'
   | 'crossVessel'
   | 'separator'
+  | 'jetPump'
   | 'pool'
   | 'iceCondenser'
   | 'recombiner'
@@ -185,6 +187,8 @@ export interface RadiantSurface {
 }
 
 export interface ComponentBase {
+  /** Insulation round the outside of its walls, m. Absent = bare. */
+  insulationThickness?: number;
   id: string;
   type: ComponentType;
   label?: string;       // Human-readable name for display
@@ -564,6 +568,9 @@ export interface CoreBarrelComponent extends ComponentBase {
   /** 0-1, how full the core region is built when its fluid is two-phase and
    *  states no quality. */
   fillLevel?: number;
+  /** K, of the water coming into a boiling core of several levels: the lower
+   *  ones start with water still warming up (default: it comes in boiling). */
+  inletTemperature?: number;
   initialNcg?: Record<string, number>; // Gas it is built with, partial pressures (bar)
   // Fuel design (drives lattice-derived reactivity coefficients when set;
   // see simulation/lattice.ts). Default 5 w/o UO2.
@@ -994,12 +1001,13 @@ export interface PidControllerConfig {
 
 export interface ControllerComponent extends ComponentBase {
   type: 'controller';
-  controllerType: 'scram' | 'pid';
+  controllerType: 'scram' | 'pid' | 'trip';
   width: number;
   height: number;
   connectedCoreId?: string;  // ID of the core/reactor vessel this controller monitors (scram)
   setpoints?: ScramSetpoints; // scram controllers
   pid?: PidControllerConfig;  // pid controllers
+  trip?: TripLogicConfig;     // trip logic (simulation/trip-logic.ts)
 }
 
 // Reliability class affects likelihood of LOOP events and recovery time
@@ -1147,6 +1155,25 @@ export interface SeparatorComponent extends ComponentBase {
   initialNcg?: { [species: string]: number };
 }
 
+/** A bank of jet pumps on one drive line: see jet-pump-geometry.ts and simulation/operators/jet-pump.ts. */
+export interface JetPumpComponent extends ComponentBase {
+  type: 'jetPump';
+  units: number;
+  nozzleDiameter: number;     // m, of one pump
+  throatDiameter: number;     // m
+  outletDiameter: number;     // m, the diffuser's wide end
+  height: number;             // m, nozzle to diffuser outlet
+  nozzleLoss: number;         // velocity heads
+  suctionLoss: number;
+  diffuserLoss: number;
+  ringDiameter?: number;      // m, of the ring they stand round; 0 or absent = a straight row
+  ringAngle?: number;         // degrees, where on it
+  width: number;              // m, the bank as drawn (jetPumpBankWidth)
+  fillLevel: number;          // 0-1
+  pressureRating: number;     // bar, across the wall
+  initialNcg?: { [species: string]: number };
+}
+
 /**
  * Baskets of ice in a ring round a containment, between the room the reactor
  * is in and the one over it: see ice-condenser-geometry.ts. Steam from a break
@@ -1290,9 +1317,11 @@ export function radiantRingOf(component: { type: string; waterBody?: string; rad
 
 /**
  * How wide a ring a component is drawn as (m), if it stands round what is at
- * its own position: a bank of standpipes, or an ice condenser's baskets.
+ * its own position: a bank of standpipes, an ice condenser's baskets, or jet
+ * pumps round a core.
  */
-export function drawnRingDiameter(component: { type: string; waterBody?: string; radiantSurface?: RadiantSurface; outerDiameter?: number }): number | undefined {
+export function drawnRingDiameter(component: { type: string; waterBody?: string; radiantSurface?: RadiantSurface; outerDiameter?: number; ringDiameter?: number }): number | undefined {
+  if (component.type === 'jetPump') return component.ringDiameter || undefined;
   return component.type === 'iceCondenser' ? component.outerDiameter : radiantRingOf(component)?.diameter;
 }
 
@@ -1304,7 +1333,9 @@ export function drawnRingDiameter(component: { type: string; waterBody?: string;
  * behind the centre. That is what puts the ring behind a vessel at the same
  * position instead of in front of it.
  */
-export function paintDepthY(component: { type: string; position: Point; waterBody?: string; radiantSurface?: RadiantSurface; outerDiameter?: number }): number {
+export function paintDepthY(component: { type: string; position: Point; waterBody?: string; radiantSurface?: RadiantSurface; outerDiameter?: number; ringDiameter?: number }): number {
+  // (jet pumps share the depth of the core they stand round: both are inside one vessel)
+  if (component.type === 'jetPump') return component.position.y;
   return component.position.y + (drawnRingDiameter(component) ?? 0) / Math.PI;
 }
 
@@ -1463,6 +1494,7 @@ export type PlantComponent =
   | BuildingComponent
   | CrossVesselComponent
   | SeparatorComponent
+  | JetPumpComponent
   | PoolComponent
   | IceCondenserComponent
   | RecombinerComponent

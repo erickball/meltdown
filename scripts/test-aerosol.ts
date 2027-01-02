@@ -12,6 +12,8 @@ import {
   BROWNIAN_SHAPE, GRAVITATIONAL_SHAPE, PARTICLES_PER_MOL, aerosolMass, aerosolRates,
   clumped, countMedianDiameter, meanFreePath, settlingVelocity, slipCorrection,
 } from '../src/simulation/aerosol';
+import { AerosolSizeOperator } from '../src/simulation/operators/aerosol';
+import { cloneSimulationState } from '../src/simulation/solver';
 import { vaporPropsFor } from '../src/simulation/operators/rate-operators';
 import { nodeGasVolume } from '../src/simulation/mixture-properties';
 import { GAS_PROPERTIES, mixtureViscosity } from '../src/simulation/gas-properties';
@@ -152,6 +154,36 @@ test('a dense cloud clumps, coarsens and rains out; a thin one lingers', () => {
   assert(t.left > 0.8, `a thin cloud of 0.2 um particles should hang about: ${t.left} left`);
   assert(Math.abs(t.dg / AEROSOL_SOURCE_DIAMETER - 1) < 0.1,
     `and stay the size it was released at: ${1e6 * t.dg} um`);
+});
+
+test('a cloud in the last of the gas over a full vessel falls out, and no more than there was', () => {
+  // Three mols of nitrogen over 200 t of water: some litres of gas on 12.6 m2 of it
+  const sim = tank(0), node = sim.state.flowNodes.get('tnk')!;
+  const f = node.fluid;
+  f.temperature = 376; f.phase = 'two-phase'; f.quality = 0; f.pressure = 3e5; f.gasVolume = 5e-3;
+  f.mass = 956 * node.volume; f.internalEnergy = 431e3 * f.mass;
+  f.ncg = { ...f.ncg!, N2: 3, O2: 0, Cs: 1e-3 / M_CLASS, AeroN: 1e-3 * AEROSOL_MOL_PER_KG };
+  // Whatever is left of it, down to nothing, is a number
+  const op = new AerosolSizeOperator();
+  for (let held = 1e-3; held > 1e-24; held /= 3) {
+    for (const dt of [1e-6, 1e-3, 1]) {
+      const some = cloneSimulationState(sim.state), n = some.flowNodes.get('tnk')!;
+      n.fluid.ncg!.Cs = held / M_CLASS; n.fluid.ncg!.AeroN = held * AEROSOL_MOL_PER_KG;
+      op.applyConstraints(some, dt);
+      const { Cs, AeroN } = n.fluid.ncg!;
+      assert(Cs >= 0 && AeroN >= 0 && isFinite(Cs + AeroN), `${held} kg left ${Cs} mol in ${AeroN} mol of particles after ${dt} s`);
+    }
+  }
+  let most = 0;
+  sim.solver.onSubstepComplete = s => { most = Math.max(most, aerosolMass(s.flowNodes.get('tnk')!.fluid.ncg!)); };
+  run(sim, 40, 0.5);
+  const gas = nodeGasVolume(sim.state.flowNodes.get('tnk')!), a = aerosolOf(sim);
+  console.log(`    ${(1e3 * gas).toFixed(2)} l of gas; airborne ${a.mass.toExponential(1)} kg, settled ${a.down.toExponential(3)}, at most ${most.toExponential(2)}`);
+  assert(sim.state.flowNodes.get('tnk')!.fluid.phase === 'two-phase', 'the tank is full');
+  assert(gas > 0 && gas < 0.05, `${gas} m3 of gas is not the last of it`);
+  assert(most <= 1e-3 * (1 + 1e-9), `${most} kg airborne out of 0.001`);
+  near(a.mass + a.down, 1e-3, 'nothing lost or made', 1e-9);
+  assert(a.mass < 2e-4, `${a.mass} kg still airborne after 40 s`);
 });
 
 test('clumping alone follows Smoluchowski', () => {

@@ -90,12 +90,14 @@ import { iceCondenserPortKind, iceCondenserSizes } from '../ice-condenser-geomet
 import {
   iceConvectionId, iceFaceConductance, iceLevelNodeId, iceNodeId, ICE_LATTICE_LOSS, ICE_LEVELS, ICE_MELTING_POINT, ICE_ROUGHNESS, ICE_SPECIFIC_HEAT,
 } from './operators/ice-bed';
+import { jetPumpAreas, jetPumpPortElevation, jetPumpPortKind, jetPumpVolume } from '../jet-pump-geometry';
 import { separatorFlowArea, separatorOpening, separatorPortKind, separatorVolume } from '../separator-geometry';
 import { PlantState, IceCondenserComponent, PoolComponent, PlantComponent, Connection, AmbientSettings, ReactorVesselComponent, CoreBarrelComponent, RadiantSurface,
   PumpComponent, PipeComponent, HeatExchangerComponent, TurbineGeneratorComponent, ValveComponent, pumpMotorElevation, pumpVisualHeight, valveVisualHeight,
   COOLING_WATER_PUMP_RPM, DEFAULT_PUMP_MOTOR_ELEVATION, DEFAULT_PUMP_RPM, TURBINE_DRIVEN_PUMP_RPM,
   type CondenserComponent } from '../types';
 import { describeControllerSignal } from './operators/control-system';
+import { checkTripTargets, tripLogicState } from './trip-logic';
 import { reactorVolumes, barrelHeightFromGaps, coreCylinder, barrelBore } from '../reactor-geometry';
 import { hxIsVertical, hxBundleCount, hxTubeNodeId, hxTubeMetalId, hxTubeZoneId, hxBundleIndexFromPortId,
   hxTubeLength, hxTubeInnerDiameter, helicalTubeBank, tubeBankMinFlowArea,
@@ -1168,7 +1170,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
           splitCoreGasNodes(component as any, grid, rodLevelPath(id, coreRodGeometry(component), grid), state,
             (component as any).coreBottomElevation ?? 0.5,
             rodLevelFluid(whole, grid, a => start?.gas[a] ?? whole.fluid.temperature,
-              !startsShutDown(component as any) && coreFlowsUp(component, grid, plantState)));
+              !startsShutDown(component as any) && coreFlowsUp(component, grid, plantState), (component as CoreBarrelComponent).inletTemperature));
         }
         const thermalNodes = createThermalNodesFromCore(component, grid, start);
         for (const node of thermalNodes) {
@@ -2340,6 +2342,25 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     }
   }
 
+  // What the lines into a core of several levels start with goes on up from
+  // level to level: none of them starts by filling
+  for (const component of plantState.components.values()) {
+    const grid = coreGrid(component as any);
+    if (!grid || grid.single) continue;
+    let through = 0;
+    for (let a = 0; a + 1 < grid.nLevels; a++) {
+      const level = grid.gasNodeIds[a], id = `flow-${level}-${grid.gasNodeIds[a + 1]}`;
+      const up = state.flowConnections.find(c => c.id === id);
+      if (!up) throw new Error(`[Factory] Core '${component.id}' has no line '${id}' between its levels`);
+      for (const c of state.flowConnections) {
+        if (c === up || (a > 0 && c.id === `flow-${grid.gasNodeIds[a - 1]}-${level}`)) continue;
+        if (c.toNodeId === level) through += c.massFlowRate;
+        if (c.fromNodeId === level) through -= c.massFlowRate;
+      }
+      up.massFlowRate = through;
+    }
+  }
+
   placeLinesOnBundles(plantState, state, connectionIds);
 
   for (const [id, component] of plantState.components) {
@@ -2370,6 +2391,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   //   'all'            - + all tanks, pipes, pumps, valves
   // Components with dedicated metal nodes (HX, crossVessel, cores) excluded.
   createWallThermalNodes(plantState, state);
+  insulateWalls(plantState, state);
 
   // Graphite reflectors. Runs after the wall pass because the reflector
   // radiates to the vessel wall node, which does not exist until then.
@@ -2547,7 +2569,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
   for (const [id, component] of plantState.components) {
     if (component.type !== 'controller') continue;
     const ctlComp = component as any;
-    if (ctlComp.controllerType !== 'pid') continue; // scram handled at game level
+    if (ctlComp.controllerType !== 'pid') continue; // scram handled at game level, trip logic below
     const pid = ctlComp.pid;
     if (!pid || !pid.sensor || !pid.actuator || pid.setpoint === undefined) {
       throw new Error(
@@ -2634,6 +2656,14 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       `${pid.actuator.kind}(${pid.actuator.targetId}), ` +
       `setpoint=${describeControllerSignal(pid.setpoint)}`);
   }
+
+  // Trip logic, once everything it may watch or move is there
+  for (const [id, component] of plantState.components) {
+    if (component.type !== 'controller' || component.controllerType !== 'trip') continue;
+    const logic = tripLogicState(id, component.label || id, component.trip, state);
+    (state.components.trips ??= new Map()).set(id, logic);
+  }
+  for (const t of state.components.trips?.values() ?? []) checkTripTargets(state, t);
 
   // Add atmosphere node for LOCA scenarios
   state.flowNodes.set('atmosphere', createAtmosphereNode());
@@ -2849,6 +2879,8 @@ function tankContents(tank: PlantComponent, plantState: PlantState, room?: Build
     } else if (c.type === 'separator') {
       const D = c.barrelDiameter + 2 * (componentWall(c, c.pressureRating)?.thickness ?? 0);
       height = c.height; area = c.units * Math.PI * D * D / 4;
+    } else if (c.type === 'jetPump') {
+      height = c.height; area = jetPumpVolume(c) / c.height;
     } else continue;
     const base = (c.elevation ?? 0) - (tank.elevation ?? 0);
     const bottom = Math.max(0, base), top = Math.min(tank.height, base + height);
@@ -2914,12 +2946,14 @@ function createFlowNodeFromComponent(
 
   switch (component.type) {
     case 'separator':
+    case 'jetPump':
     case 'tank': {
       const separator = component.type === 'separator' ? component : undefined;
+      const jet = component.type === 'jetPump' ? component : undefined, throats = jet && jetPumpAreas(jet);
       const tank = component as any;
       // Use stored volume if available (e.g., for reactor vessel regions),
       // otherwise calculate from dimensions (cylindrical approximation)
-      const volume = separator ? separatorVolume(separator) : tank.volume !== undefined
+      const volume = separator ? separatorVolume(separator) : jet ? jetPumpVolume(jet) : tank.volume !== undefined
         ? tank.volume
         : Math.PI * Math.pow(tank.width / 2, 2) * tank.height
           - contents.reduce((v, o) => v + o.crossSectionalArea * (o.topElevation - o.bottomElevation), 0);
@@ -2980,11 +3014,17 @@ function createFlowNodeFromComponent(
         label: component.label || 'Tank',
         fluid,
         volume,
-        hydraulicDiameter: separator?.barrelDiameter ?? Math.min(tank.width, tank.height),
-        flowArea: separator ? separatorFlowArea(separator) : tank.width * (tank.width || 1),
+        hydraulicDiameter: separator?.barrelDiameter ?? jet?.outletDiameter ?? Math.min(tank.width, tank.height),
+        flowArea: separator ? separatorFlowArea(separator) : jet ? volume / jet.height : tank.width * (tank.width || 1),
         height: tank.height,
         elevation,
         ...(contents.length > 0 ? { internalObstructions: contents } : {}),
+        ...(jet ? {
+          jetPump: {
+            nozzleArea: throats!.nozzle, throatArea: throats!.throat,
+            nozzleLoss: jet.nozzleLoss, suctionLoss: jet.suctionLoss, diffuserLoss: jet.diffuserLoss,
+          },
+        } : {}),
         ...(separator ? {
           swirl: {
             units: separator.units, diameter: separator.barrelDiameter,
@@ -5898,7 +5938,7 @@ export function portNodeVolume(
   for (let before = 0; before < family.size;) {
     before = family.size;
     for (const [id, c] of all) {
-      if (c.type !== 'coreBarrel' && c.type !== 'heatExchanger' && c.type !== 'separator' && c.type !== 'iceCondenser') continue;
+      if (c.type !== 'coreBarrel' && c.type !== 'heatExchanger' && c.type !== 'separator' && c.type !== 'jetPump' && c.type !== 'iceCondenser') continue;
       const holder = c.containedBy;
       if (holder && family.has(holder) && (all.get(holder)!.type === 'building') === (c.type === 'iceCondenser')) family.add(id);
     }
@@ -6175,14 +6215,22 @@ function createFlowConnectionFromPlantConnection(
       : undefined;
   const fromSep = separatorEnd(fromComponent, connection.fromPortId);
   const toSep = separatorEnd(toComponent, connection.toPortId);
+  const jetEnd = (component: PlantComponent | undefined, portId: string) =>
+    component?.type === 'jetPump' ? { j: component, port: jetPumpPortKind(component.id, portId), areas: jetPumpAreas(component) } : undefined;
+  const fromJet = jetEnd(fromComponent, connection.fromPortId), toJet = jetEnd(toComponent, connection.toPortId);
+  const throatEnds = [fromJet, toJet].filter(e => e !== undefined && e.port !== 'discharge');
+  if (throatEnds.length > 1) {
+    throw new Error(`[Factory] '${fromComponent!.id}' and '${toComponent!.id}' are joined nozzle to nozzle: a line into one jet pump's ` +
+      `throat cannot come straight out of another's. Put a pipe between them.`);
+  }
   // A nodalized core's port heights are stated from the barrel's floor; the
   // level the port opens into counts from its own
   const inLevel = (component: PlantComponent | undefined, nodeId: string, local: number | undefined) =>
     component?.type === 'coreBarrel' && nodeId !== component.id && local !== undefined
       ? local - coreLevelBase(state, component.id, nodeId) : local;
-  const localFrom = fromSep?.elevation ??
+  const localFrom = fromSep?.elevation ?? (fromJet && jetPumpPortElevation(fromJet.j, fromJet.port)) ??
     inLevel(fromComponent, fromNodeId, localElevationOf(fromComponent, connection.fromElevation, fromNodeId));
-  const localTo = toSep?.elevation ??
+  const localTo = toSep?.elevation ?? (toJet && jetPumpPortElevation(toJet.j, toJet.port)) ??
     inLevel(toComponent, toNodeId, localElevationOf(toComponent, connection.toElevation, toNodeId));
   const pointOf = (
     component: PlantComponent | undefined,
@@ -6308,7 +6356,9 @@ function createFlowConnectionFromPlantConnection(
 
   // The vanes and the pick-off ring are charged on the line into the
   // separator, on that line's own area
-  let resistanceCoeff = connection.resistanceCoeff ?? DEFAULT_FORM_LOSS;
+  // (a jet pump states the loss of its own suction, and nothing stands before it)
+  const suction = throatEnds.some(e => e!.port === 'suction');
+  let resistanceCoeff = connection.resistanceCoeff ?? (suction ? 0 : DEFAULT_FORM_LOSS);
   for (const e of [fromSep, toSep]) {
     if (e?.port === 'inlet') resistanceCoeff += e.s.lossCoefficient * (flowArea / separatorFlowArea(e.s)) ** 2;
   }
@@ -6373,6 +6423,7 @@ function createFlowConnectionFromPlantConnection(
     // start before the hydraulics classify the lines.
     currentFlowPhase: connection.initialFlowPhase,
     inertance: length / flowArea,
+    ...(throatEnds.length > 0 ? { jetStream: throatEnds[0]!.port as 'drive' | 'suction' } : {}),
   };
 }
 
@@ -7055,6 +7106,22 @@ function standingIn(
   return { tubeBottomElevation: bottom - room.elevation, tubeHeight: height };
 }
 
+/** What a component's insulation puts between its outer faces and the room, W/m-K: metal or fibre, hot, with its joints. */
+const INSULATION_CONDUCTIVITY = 0.06;
+
+/** Lag the outside of every component that says it is lagged. */
+function insulateWalls(plantState: PlantState, state: SimulationState): void {
+  for (const [id, component] of plantState.components) {
+    const thickness = component.insulationThickness ?? 0;
+    if (thickness === 0) continue;
+    if (!(thickness > 0)) throw new Error(`[Factory] '${id}': insulationThickness is ${thickness} m`);
+    const faces = state.convectionConnections.filter(c => c.id.endsWith('-outer') && state.thermalNodes.has(c.thermalNodeId)
+      && ['wall', 'shell-wall', 'head', 'lowerhead'].some(part => c.id === `convection-${id}-${part}-outer`));
+    if (faces.length === 0) console.warn(`[Factory] '${id}' is insulated, but has no wall for the insulation to go on`);
+    for (const c of faces) c.seriesResistance = (c.seriesResistance ?? 0) + thickness / INSULATION_CONDUCTIVITY;
+  }
+}
+
 function createWallThermalNodes(plantState: PlantState, state: SimulationState): void {
   const policy = wallNodePolicy();
   if (policy === 'none') return;
@@ -7362,6 +7429,14 @@ function createWallThermalNodes(plantState: PlantState, state: SimulationState):
         if (policy === 'thick' && thickness <= thickMin) continue;
         faceDiameter = component.barrelDiameter;
         area = component.units * Math.PI * component.barrelDiameter * component.height;
+        break;
+      }
+      case 'jetPump': {
+        if (policy === 'rpv-bui') continue;
+        thickness = wallOf(id, component)?.thickness ?? 0;
+        if (policy === 'thick' && thickness <= thickMin) continue;
+        faceDiameter = component.outletDiameter;
+        area = 4 * jetPumpVolume(component) / component.outletDiameter;
         break;
       }
       case 'pump':
@@ -9335,7 +9410,7 @@ function initializeBurstStates(
           wallThickness: wall.thickness,
           wallInnerDiameter: wall.innerDiameter,
           wallLength: wall.length,
-          wallIsVertical: component.type === 'tank' || component.type === 'separator' || component.type === 'vessel' ||
+          wallIsVertical: component.type === 'tank' || component.type === 'separator' || component.type === 'jetPump' || component.type === 'vessel' ||
             component.type === 'reactorVessel' || component.type === 'coreBarrel',
         } : tornShell),
       };

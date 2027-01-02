@@ -246,7 +246,7 @@ export function footprintForType(componentType: string): Footprint {
   const storedType: Record<string, string> = {
     'reactor-vessel': 'reactorVessel', 'pressurizer': 'tank', 'core': 'coreBarrel',
     'heat-exchanger': 'heatExchanger', 'check-valve': 'valve', 'relief-valve': 'valve',
-    'porv': 'valve', 'scram-controller': 'controller', 'pid-controller': 'controller',
+    'porv': 'valve', 'scram-controller': 'controller', 'pid-controller': 'controller', 'trip-logic': 'controller',
     'cross-vessel': 'crossVessel',
     'pool': 'pool', 'ice-condenser': 'iceCondenser',
   };

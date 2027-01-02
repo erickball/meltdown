@@ -32,7 +32,7 @@ import { turbineExtractionSlots, extractionSlotField, extractionSlotPortId } fro
  * on the shell.
  */
 export function hasPinnedPortElevations(component: Record<string, any>): boolean {
-  return component.type === 'pump' || component.type === 'valve' || component.type === 'separator'
+  return component.type === 'pump' || component.type === 'valve' || component.type === 'separator' || component.type === 'jetPump'
     || component.type === 'iceCondenser';
 }
 
@@ -71,9 +71,9 @@ export function hxIsVertical(component: Record<string, any>): boolean {
  * Map a PlantComponent type to its dialog definition key.
  */
 export function mapComponentTypeToDefinition(type: string, component?: Record<string, any>): string {
-  // Special case: controller can be scram or pid
+  // Special case: three kinds of controller
   if (type === 'controller' && component) {
-    return component.controllerType === 'pid' ? 'pid-controller' : 'scram-controller';
+    return component.controllerType === 'trip' ? 'trip-logic' : component.controllerType === 'pid' ? 'pid-controller' : 'scram-controller';
   }
 
   // Special case: vessel can be either pressurizer or core
@@ -122,7 +122,8 @@ export function mapComponentTypeToDefinition(type: string, component?: Record<st
     'pool': 'pool',
     'iceCondenser': 'ice-condenser',
     'crossVessel': 'cross-vessel',
-    'separator': 'separator'
+    'separator': 'separator',
+    'jetPump': 'jet-pump'
   };
   return mapping[type] || type;
 }
@@ -218,6 +219,12 @@ export function readComponentOption(optionName: string, component: Record<string
       return lines ?? [];
     }
   }
+
+  if (component.controllerType === 'trip' && component.trip && ['conditions', 'actions', 'delay'].includes(optionName)) {
+    return component.trip[optionName] ?? defaultValue;
+  }
+  // Stored in m, edited in mm; absent = bare
+  if (optionName === 'insulationThickness') return (component.insulationThickness ?? 0) * 1000;
 
   // PID controller fields live in the nested pid config with SI units
   if (component.controllerType === 'pid' && component.pid) {

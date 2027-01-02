@@ -167,6 +167,7 @@ export function writeSimulationStateToPlant(sim: SimulationState, plant: PlantSt
 
     switch (c.type) {
       case 'separator':
+      case 'jetPump':
       case 'tank': {
         if (!node) break;
         writeFluidIC(c, node);
@@ -748,6 +749,10 @@ export function transplantSimulationState(
     // Same config (undirty) - carry the whole loop state: mode, integrator,
     // auto-tuned gains, scan clock
     fresh.components.controllers.set(ctlId, savedCtl);
+  }
+  for (const id of [...fresh.components.trips?.keys() ?? []]) {
+    const was = saved.components.trips?.get(id);
+    if (was && !isDirtyOwner(id)) fresh.components.trips!.set(id, was);
   }
   // --- Electrical network: breakers, trips, fuel, charge (re-solves) ---
   carryElectricalState(fresh, saved, id => dirty.has(id));

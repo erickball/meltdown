@@ -37,10 +37,17 @@ export function applyScenarioAction(state: SimulationState, a: ScenarioAction): 
     case 'valve': {
       const v = state.components.valves.get(a.id);
       if (!v) throw new Error(`[Scenario] valve '${a.id}' not found`);
-      v.position = a.position;
+      // One that opens by itself on pressure is held open or shut by its switch
+      if (v.relief) v.relief = { ...v.relief, controlMode: a.position > 0 ? 'open' : 'closed' };
+      else v.position = a.position;
       return;
     }
     case 'controller': {
+      const logic = state.components.trips?.get(a.id);
+      if (logic) {
+        logic.mode = a.mode;
+        return;
+      }
       const c = state.components.controllers?.get(a.id) as any;
       if (!c) throw new Error(`[Scenario] controller '${a.id}' not found`);
       c.mode = a.mode;
