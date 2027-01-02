@@ -2300,6 +2300,8 @@ function init() {
       pelletCladGap: barrel.pelletCladGap ?? 0,
       cladMaterial: barrel.cladMaterial ?? 'zircaloy',
       steelPct: (barrel.steelFraction ?? 0) * 100,
+      ...(barrel.reflectorSteel !== undefined ? { reflectorSteelPct: barrel.reflectorSteel * 100 } : {}),
+      gapFill: barrel.gapFill ?? 'helium',
       coreBaffle: barrel.coreBaffle !== false,
       pebbleDiameter: barrel.pebbleDiameter ?? 60,
       pebbleCount: barrel.pebbleCount ?? 400000,

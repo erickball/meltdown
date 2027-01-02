@@ -2127,7 +2127,7 @@ export interface PumpState {
   fanOf?: string;
   /** 'compressor' squeezes a gas (operators/compressor.ts); the other two
    *  differ in how they take cavitation. */
-  pumpType: 'centrifugal' | 'positive' | 'compressor';
+  pumpType: 'centrifugal' | 'positive' | 'compressor' | 'electromagnetic';
   /** Compressor: gas density at its inlet at the rated point, kg/m3. */
   ratedInletDensity?: number;
   /** Compressor bolted to this turbine-generator's shaft: no motor of its

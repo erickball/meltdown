@@ -210,6 +210,30 @@ export function pump(id: string, mid: Vec3, s: number, color: ColorSource3D | un
   return k.pieces;
 }
 
+/** An electromagnetic pump: a duct up through a stack of coils and the iron that carries their field, and out at the side where a pump's nozzle is. */
+export function electromagneticPump(id: string, mid: Vec3, s: number, color: ColorSource3D | undefined, stands: boolean, out: number): Piece[] {
+  const k = new Kit(id);
+  const u = upright(mid, s);
+  k.cylinder('duct', 'steel', u.at(0, 0, -1.25), UP, 2.3 * s, 0.14 * s, { color, body: true });
+  k.cylinder('elbow', 'steel', u.at(0, 0, -0.33), { x: out, y: 0, z: 0 }, 0.62 * s, 0.11 * s, { color, body: true });
+  // (the coils stop short of the outlet, one stack under it and one over)
+  const coils = [-0.86, -0.7, -0.54, -0.06, 0.1, 0.26, 0.42, 0.58, 0.74];
+  k.solids('coils', 'electrical', coils.map(z => u.disc(z - 0.055, z + 0.055, 0.33)));
+  k.solids('iron', 'machinery', [0, 1, 2, 3, 4, 5].flatMap(i => {
+    const a = (i + 0.5) * Math.PI / 3, x = 0.37 * Math.cos(a), y = 0.37 * Math.sin(a);
+    return [u.box(x, y, -0.95, -0.46, 0.1, 0.1), u.box(x, y, -0.14, 0.83, 0.1, 0.1)];
+  }));
+  k.solids('ends', 'machinery', [u.disc(-0.97, -0.93, 0.43), u.disc(-0.47, -0.43, 0.43), u.disc(-0.16, -0.12, 0.43), u.disc(0.81, 0.86, 0.43), u.disc(1.02, 1.07, 0.2)]);
+  k.solids('box', 'electrical', [u.box(0, -0.42, 0.1, 0.5, 0.26, 0.14)]);
+  if (stands) {
+    k.solids('legs', 'machinery', [0, 1, 2, 3].map(i => {
+      const a = (i + 0.5) * Math.PI / 2;
+      return u.box(0.42 * Math.cos(a), 0.42 * Math.sin(a), -1.1, -0.93, 0.08, 0.08);
+    }));
+  }
+  return k.pieces;
+}
+
 /** A turbine-driven pump on its skid: the steam end over the inlet 60% of the length, the pump on the other end of the shaft. */
 export function turbineDrivenPump(t: TurbineDrivenPumpComponent, w: number, h: number, z0: number,
                                   steam: ColorSource3D, water: ColorSource3D): Piece[] {

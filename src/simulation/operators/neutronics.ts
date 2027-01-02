@@ -319,6 +319,8 @@ export interface ReactivityInputs {
   fuelStretch?: number;
   widthStretch?: number;
   aroundDensity?: number;
+  /** Share of the core's height the rods have come down without their drives moving (rodsLowered). */
+  rodsLowered?: number;
 }
 
 export interface ReactivityResult {
@@ -347,7 +349,8 @@ export function computeReactivityComponents(
   inp: ReactivityInputs
 ): ReactivityResult {
   // Control rods: position 0 = inserted = full negative worth
-  const rhoRods = -n.controlRodWorth * (1 - n.controlRodPosition);
+  const rodsAt = inp.rodsLowered ? Math.min(1, Math.max(0, n.controlRodPosition - inp.rodsLowered)) : n.controlRodPosition;
+  const rhoRods = -n.controlRodWorth * (1 - rodsAt);
 
   // Soluble boron: worth proportional to concentration AND to the water
   // density actually in the core (voiding expels absorber with moderator,
@@ -375,7 +378,7 @@ export function computeReactivityComponents(
   if (n.latticeParams) {
     const lp = n.latticeParams;
     const moderatorTemp = n.moderatorTempCoeff === undefined ? inp.moderatorTemp : undefined;
-    const { fuelStretch, widthStretch, aroundDensity, ...rest } = inp;
+    const { fuelStretch, widthStretch, aroundDensity, rodsLowered: _, ...rest } = inp;
     const at = { fuelTemp: n.refFuelTemp, coolantDensity: n.refCoolantDensity, coolantTemp: n.refCoolantTemp };
     const steps = [
       at, { ...at, fuelTemp: inp.fuelTemp }, { ...at, fuelTemp: inp.fuelTemp, coolantDensity: inp.coolantDensity },

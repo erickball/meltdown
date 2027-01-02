@@ -19,6 +19,7 @@ import {
 import { deriveControlRodWorth, latticeKeff, solveCore, type LatticeParams } from '../simulation/lattice';
 import { corePebbleGeometry } from '../simulation/factory';
 import { METAL_ROUND_CORE, STEEL_ROUND_CORE } from '../simulation/operators/core-expansion';
+import { EM_EFFICIENCY } from '../simulation/operators/pump-curve';
 import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
 import { ratedRemoval } from '../simulation/operators/recombiner';
 import { RECOMBINER_SIZES, type RecombinerSize } from '../recombiner-geometry';
@@ -112,10 +113,12 @@ function dialogLatticeParams(p: Record<string, any>): LatticeParams {
     refModeratorDensity: 700,
     refFuelTemp: 900,
     steelFraction: (p.steelPct ?? 0) / 100,
-    // Steel cladding goes with lead: the estimate is for that
+    // (the form does not know its vessel: steel cladding goes with lead, and with
+    // sodium if that is in the pins as well)
     ...(p.cladMaterial === 'stainless-steel' ? {
-      cladMaterial: 'stainless-steel' as const, coolant: 'lead', refModeratorDensity: 10500, refCoolantTemp: 713,
-      reflectorThickness: METAL_ROUND_CORE, reflectorSteel: STEEL_ROUND_CORE,
+      cladMaterial: 'stainless-steel' as const, refCoolantTemp: 713,
+      ...(p.gapFill === 'sodium' ? { coolant: 'sodium', refModeratorDensity: 845 } : { coolant: 'lead', refModeratorDensity: 10500 }),
+      reflectorThickness: METAL_ROUND_CORE, reflectorSteel: (p.reflectorSteelPct ?? 100 * STEEL_ROUND_CORE) / 100,
     } : {}),
   };
 }
@@ -124,6 +127,9 @@ function dialogLatticeParams(p: Record<string, any>): LatticeParams {
  * Why a placement form can be read but not changed. One string so the plate,
  * the tooltip on every locked field and the docs cannot drift apart.
  */
+
+/** Pumps with a rotor. */
+const TURNING = ['centrifugal', 'positive', 'compressor'];
 
 /** Tooltip for every computed wall: where the number comes from. */
 const WALL_HELP =
@@ -720,10 +726,11 @@ export const componentDefinitions: Record<string, {
       TRACE_OPTION,
       MATERIAL_OPTION,
       { name: 'elevation', type: 'number', label: 'Elevation', default: 0, min: -20, max: 50, step: 0.5, unit: 'm', help: 'Height above ground level (negative for basement placement, e.g. condensate pumps)' },
-      { name: 'type', type: 'select', label: 'Pump Type', default: 'centrifugal', help: 'Decides the pump curve, how much head the pump keeps when it cavitates or draws in vapour, and what it costs. A centrifugal pump loses head as its flow rises. A positive displacement pump moves nearly the same flow against any pressure, set by its speed; a built-in relief valve opens at 1.25 times the rated head so a shut line does not burst. A compressor squeezes a gas: its pressure rise follows from the head by isentropic compression, its curve is in volume flow, and all of its shaft power ends up heating the gas. Surge is not modelled.', options: [
+      { name: 'type', type: 'select', label: 'Pump Type', default: 'centrifugal', help: 'Decides the pump curve, how much head the pump keeps when it cavitates or draws in vapour, and what it costs. A centrifugal pump loses head as its flow rises. A positive displacement pump moves nearly the same flow against any pressure, set by its speed; a built-in relief valve opens at 1.25 times the rated head so a shut line does not burst. A compressor squeezes a gas: its pressure rise follows from the head by isentropic compression, its curve is in volume flow, and all of its shaft power ends up heating the gas. Surge is not modelled. An electromagnetic pump pushes a liquid metal with a current through it: no seals and no moving parts, but it stops the moment its power does, where a rotor coasts.', options: [
         { value: 'centrifugal', label: 'Centrifugal' },
         { value: 'positive', label: 'Positive Displacement' },
-        { value: 'compressor', label: 'Gas Compressor' }
+        { value: 'compressor', label: 'Gas Compressor' },
+        { value: 'electromagnetic', label: 'Electromagnetic (liquid metal)' }
       ] },
       { name: 'shaftTurbineId', type: 'select', label: 'On the Shaft of', default: '', dynamicOptions: 'turbines',
         dependsOn: { field: 'type', value: 'compressor' },
@@ -738,9 +745,11 @@ export const componentDefinitions: Record<string, {
       { name: 'ratedInletDensity', type: 'number', label: 'Rated Suction Density', default: 0, min: 0, max: 500, step: 0.1, unit: 'kg/m³',
         dependsOn: { field: 'type', value: 'compressor' },
         help: 'Density of the gas at which the rated flow holds. The machine moves a volume, so thinner gas means less mass flow. 0 = take it from what the casing holds when the simulation first starts.' },
-      { name: 'ratedRpm', type: 'number', label: 'Rated Speed', default: 1800, min: 900, max: 3600, step: 100, unit: 'RPM', help: "Motor speed at 100%. A slower motor of the same power has a heavier rotor and coasts longer when it trips. The rated flow and head above are what the pump does at 100% speed. The running speed is set from the pump's panel once it is built." },
-      { name: 'flywheelInertia', type: 'number', label: 'Flywheel Inertia', default: 0, min: 0, max: 10000, step: 100, unit: 'kg·m²', help: "A flywheel on the motor shaft keeps the pump turning after a trip. The pump and motor have an inertia of their own, worked out from their power and speed; this is added to it. A PWR reactor coolant pump carries about 2500 kg·m², which stretches the time to half speed from about 3 s to about 12 s." },
-      { name: 'efficiency', type: 'number', label: 'Efficiency', default: 85, min: 50, max: 95, step: 5, unit: '%' },
+      { name: 'ratedRpm', type: 'number', label: 'Rated Speed', default: 1800, min: 900, max: 3600, step: 100, unit: 'RPM', dependsOn: { field: 'type', value: TURNING }, help: "Motor speed at 100%. A slower motor of the same power has a heavier rotor and coasts longer when it trips. The rated flow and head above are what the pump does at 100% speed. The running speed is set from the pump's panel once it is built." },
+      { name: 'flywheelInertia', type: 'number', label: 'Flywheel Inertia', default: 0, min: 0, max: 10000, step: 100, unit: 'kg·m²', dependsOn: { field: 'type', value: TURNING }, help: "A flywheel on the motor shaft keeps the pump turning after a trip. The pump and motor have an inertia of their own, worked out from their power and speed; this is added to it. A PWR reactor coolant pump carries about 2500 kg·m², which stretches the time to half speed from about 3 s to about 12 s." },
+      { name: 'efficiency', type: 'number', label: 'Efficiency', default: 85, min: 50, max: 95, step: 5, unit: '%', dependsOn: { field: 'type', value: TURNING } },
+      { name: 'emEfficiency', type: 'number', label: 'Efficiency', default: 100 * EM_EFFICIENCY, min: 5, max: 60, step: 5, unit: '%', dependsOn: { field: 'type', value: 'electromagnetic' },
+        help: 'Share of the electricity that moves the metal. Most of the rest heats it.' },
       { name: 'npshRequired', type: 'number', label: 'NPSH Required', default: 5, min: 1, max: 30, step: 0.5, unit: 'm', help: "Net positive suction head the impeller needs: (suction pressure - vapour pressure) as metres of liquid. Below it the pump cavitates and loses head. A pump lifting from below has only the atmosphere's ~10 m to spend, less the lift and the friction, so a high-NPSHr pump must stand near or below its source." },
       { name: 'motorElevation', type: 'number', label: 'Motor Height', default: 0.5, min: 0, max: 30, step: 0.5, unit: 'm', help: "Height of the motor above the pump's base - the part that drowns. Standing water above it stops the pump; a wave above it carries the pump away. A horizontal pump keeps its motor at shaft height (~0.5 m). A vertical wet-pit intake pump stands its motor on a column several metres above the bowl, so the bowl can sit under water while the motor stays dry." },
       { name: 'initialFill', type: 'select', label: 'Casing Fill', default: 'primed', help: "What the casing holds when the pump is built. Primed: full of liquid, as a commissioned plant's pumps are. Dry: air - a pump delivered from the yard. A dry pump fills only if its suction is flooded (the source stands higher than its nozzle, or is pressurised); a centrifugal pump full of air cannot draw water up to itself.", options: [
@@ -1091,11 +1100,11 @@ export const componentDefinitions: Record<string, {
     displayName: 'Reactor Core',
     options: [
       { name: 'name', type: 'text', label: 'Name', default: 'Core' },
-      { name: 'thermalPower', type: 'number', label: 'Thermal Power', default: 3000, min: 100, max: 5000, step: 100, unit: 'MWt', help: 'Rated thermal power. Drives fuel cost - size it to what the plant actually needs.' },
+      { name: 'thermalPower', type: 'number', label: 'Thermal Power', default: 3000, min: 10, max: 5000, step: 10, unit: 'MWt', help: 'Rated thermal power. Drives fuel cost - size it to what the plant actually needs.' },
       { name: 'nqa1', type: 'checkbox', label: 'Use nuclear quality assurance standard', default: true, help: NQA1_HELP },
       { name: 'height', type: 'number', label: 'Active Height', default: 3.66, min: 0.3, max: 6, step: 0.1, unit: 'm', help: 'Height of the active fuel region' },
       { name: 'coreBottomElevation', type: 'number', label: 'Core Bottom Elevation', default: 0.5, min: 0, step: 0.1, unit: 'm', help: 'Height of core bottom above the bottom of the core barrel region. Affects heat transfer when liquid level drops.' },
-      { name: 'diameter', type: 'number', label: 'Core Diameter', default: 3.2, min: 1, max: 6, step: 0.1, unit: 'm' },
+      { name: 'diameter', type: 'number', label: 'Core Diameter', default: 3.2, min: 0.4, max: 6, step: 0.1, unit: 'm' },
       { name: 'fuelForm', type: 'select', label: 'Fuel Form', default: 'rods', options: [
         { value: 'rods', label: 'Fuel rods (clad pins)' },
         { value: 'pebbles', label: 'TRISO pebbles (graphite bed)' },
@@ -1103,9 +1112,9 @@ export const componentDefinitions: Record<string, {
       { name: 'coreBaffle', type: 'checkbox', label: 'Core baffle', default: true,
         dependsOn: { field: 'fuelForm', value: 'rods' },
         help: 'Plates around the core that close any gap between it and its barrel or tank, so all the flow goes through the fuel. Without them some of the flow slips past in the gap and the fuel is cooled less well. Makes no difference when the core fills the space.' },
-      { name: 'rodDiameter', type: 'number', label: 'Fuel Rod Diameter', default: 9.5, min: 5, max: 15, step: 0.5, unit: 'mm',
+      { name: 'rodDiameter', type: 'number', label: 'Fuel Rod Diameter', default: 9.5, min: 3, max: 15, step: 0.1, unit: 'mm',
         dependsOn: { field: 'fuelForm', value: 'rods' } },
-      { name: 'rodPitch', type: 'number', label: 'Rod Pitch', default: 12.6, min: 8, max: 20, step: 0.5, unit: 'mm', help: 'Center-to-center spacing between rods',
+      { name: 'rodPitch', type: 'number', label: 'Rod Pitch', default: 12.6, min: 4, max: 20, step: 0.1, unit: 'mm', help: 'Center-to-center spacing between rods',
         dependsOn: { field: 'fuelForm', value: 'rods' } },
       { name: 'cladThickness', type: 'number', label: 'Cladding Thickness', default: 0.6, min: 0.2, max: 2, step: 0.1, unit: 'mm', help: 'Cladding wall. Thinner clad leaves more pellet volume but fails sooner in accidents.',
         dependsOn: { field: 'fuelForm', value: 'rods' } },
@@ -1117,7 +1126,15 @@ export const componentDefinitions: Record<string, {
       { name: 'steelPct', type: 'number', label: 'Steel Between Rods', default: 0, min: 0, max: 30, step: 1, unit: '% of core',
         dependsOn: { field: 'fuelForm', value: 'rods' },
         help: 'Share of the core taken by steel other than cladding, such as the boxes round fuel bundles. It takes room from the coolant and absorbs some neutrons.' },
-      { name: 'pelletCladGap', type: 'number', label: 'Pellet-Clad Gap', default: 0, min: 0, max: 200, step: 5, unit: 'µm',
+      { name: 'reflectorSteelPct', type: 'number', label: 'Steel Round The Core', default: 100 * STEEL_ROUND_CORE, min: 0, max: 90, step: 5, unit: '%',
+        dependsOn: { field: 'cladMaterial', value: 'stainless-steel' },
+        help: 'Counts for a core in liquid metal. Share of what stands round the core that is steel, the rest being coolant. Steel sends neutrons back whatever its temperature; the coolant sends back fewer as it warms and thins, and that slows the reactor down. So less steel here makes a core that looks after itself better, and needs more fuel.' },
+      { name: 'gapFill', type: 'select', label: 'Gap Filled With', default: 'helium', options: [
+        { value: 'helium', label: 'Helium' },
+        { value: 'sodium', label: 'Sodium' },
+      ], dependsOn: { field: 'cladMaterial', value: 'stainless-steel' },
+        help: 'Metal fuel swells by a third, so its pins are built with a wide gap, and sodium in it to carry the heat across.' },
+      { name: 'pelletCladGap', type: 'number', label: 'Pellet-Clad Gap', default: 0, min: 0, max: 500, step: 5, unit: 'µm',
         dependsOn: { field: 'fuelForm', value: 'rods' },
         help: 'Radial gap between the fuel pellet and the inside of the cladding. ' +
           '0 (the default) means the gap is CLOSED, which is the end-of-life state accident analysis is normally run at: ' +
@@ -1218,7 +1235,7 @@ export const componentDefinitions: Record<string, {
         }
       },
       { name: 'estCore', type: 'calculated', label: 'Est. k, rods out (hot)', default: 0,
-        help: 'Neutrons in one generation for each in the last, with no control rods, burnable poison or boron in. Above 1 the core can run; what is above 1 has to be held down by those. In hot water, in lead if the cladding is steel, or in helium for pebbles.',
+        help: 'Neutrons in one generation for each in the last, with no control rods, burnable poison or boron in. Above 1 the core can run; what is above 1 has to be held down by those. In hot water, in lead if the cladding is steel (sodium if the gap has sodium in it), or in helium for pebbles.',
         calculate: (p) => {
           try {
             const lattice = dialogLatticeParams(p);

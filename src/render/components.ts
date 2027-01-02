@@ -1445,6 +1445,34 @@ function renderPump(ctx: CanvasRenderingContext2D, pump: PumpComponent, view: Vi
   ctx.fillStyle = COLORS.steelDark;
   ctx.fillRect(-inletPipeSize * 0.7, nozzleBottom + inletLength - scale * 0.05, inletPipeSize * 1.4, scale * 0.05);
 
+  // Where the outlet leaves, whatever stands over it
+  const outletY = couplingBottom + pumpCasingHeight * 0.35;
+  const outletLength = scale * 0.45;
+  // Volute bulge width for outlet position
+  const voluteBulge = scale * 0.18;
+  const couplingWidth = motorWidth * 0.7;
+
+  if (pump.pumpType === 'electromagnetic') {
+    // A duct up through two stacks of coils in their iron, its outlet between them
+    const outEnd = pumpCasingWidth / 2 + voluteBulge + outletLength;
+    ctx.fillStyle = steelColor;
+    ctx.fillRect(-inletPipeSize / 2, motorTop - scale * 0.06, inletPipeSize, nozzleBottom - motorTop + scale * 0.06);
+    ctx.fillRect(0, outletY - pipeSize / 2, outEnd, pipeSize);
+    ctx.fillStyle = COLORS.steelDark;
+    ctx.fillRect(-inletPipeSize * 0.7, motorTop - scale * 0.06, inletPipeSize * 1.4, scale * 0.05);
+    ctx.fillRect(outEnd - scale * 0.05, outletY - pipeSize * 0.7, scale * 0.05, pipeSize * 1.4);
+    const half = scale * 0.36, room = pipeSize * 0.75;
+    for (const [top, bottom] of [[motorTop, outletY - room], [outletY + room, nozzleBottom]]) {
+      const coils = Math.round((bottom - top) / (scale * 0.15)), pitch = (bottom - top) / coils;
+      ctx.fillStyle = COLORS.steelDark;
+      ctx.fillRect(-half, top, 2 * half, bottom - top);
+      ctx.fillStyle = pump.running ? '#b87333' : '#7a5230';
+      for (let i = 0; i < coils; i++) ctx.fillRect(-half * 0.86, top + (i + 0.2) * pitch, 2 * half * 0.86, pitch * 0.6);
+      ctx.strokeStyle = highlightColor;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(-half, top, 2 * half, bottom - top);
+    }
+  } else {
   // === SUCTION NOZZLE (tapered from casing to inlet pipe) ===
   ctx.fillStyle = steelColor;
   ctx.beginPath();
@@ -1474,10 +1502,6 @@ function renderPump(ctx: CanvasRenderingContext2D, pump: PumpComponent, view: Vi
   }
 
   // === OUTLET PIPE (horizontal, from right side of casing) ===
-  const outletY = couplingBottom + pumpCasingHeight * 0.35;
-  const outletLength = scale * 0.45;
-  // Volute bulge width for outlet position
-  const voluteBulge = scale * 0.18;
   ctx.fillStyle = steelColor;
   ctx.fillRect(pumpCasingWidth / 2 + voluteBulge - pipeSize / 4, outletY - pipeSize / 2, outletLength, pipeSize);
   // Flange at outlet end
@@ -1531,7 +1555,6 @@ function renderPump(ctx: CanvasRenderingContext2D, pump: PumpComponent, view: Vi
 
   // === COUPLING HOUSING ===
   ctx.fillStyle = COLORS.steelDark;
-  const couplingWidth = motorWidth * 0.7;
   ctx.fillRect(-couplingWidth / 2, motorBottom, couplingWidth, couplingHeight);
   ctx.strokeStyle = highlightColor;
   ctx.lineWidth = 1;
@@ -1578,6 +1601,7 @@ function renderPump(ctx: CanvasRenderingContext2D, pump: PumpComponent, view: Vi
   const labelHeight = motorHeight * 0.15;
   const labelY = motorTop + motorHeight * 0.35;
   ctx.fillRect(-labelWidth / 2, labelY, labelWidth, labelHeight);
+  }
 
   // === RUNNING INDICATOR ===
   if (pump.running) {
@@ -1597,14 +1621,15 @@ function renderPump(ctx: CanvasRenderingContext2D, pump: PumpComponent, view: Vi
     }
     ctx.strokeStyle = ringColor;
     ctx.lineWidth = 3;
-    ctx.strokeRect(-motorWidth / 2 - 3, motorTop - 3, motorWidth + 6, motorHeight + couplingHeight + 6);
+    const coils = pump.pumpType === 'electromagnetic', ringWidth = coils ? scale * 0.72 : motorWidth;
+    ctx.strokeRect(-ringWidth / 2 - 3, motorTop - 3, ringWidth + 6, motorHeight + couplingHeight + 6);
 
     // Animated-looking motion lines near coupling
     ctx.strokeStyle = 'rgba(100, 220, 100, 0.4)';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(0, motorBottom + couplingHeight / 2, couplingWidth / 2 + 5, 0, Math.PI, true);
-    ctx.stroke();
+    if (!coils) ctx.stroke();
   }
 
   // === FLOW DIRECTION ARROW ===

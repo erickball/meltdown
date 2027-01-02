@@ -24,7 +24,7 @@
 import type { NeutronicsState, RodBank, SimulationState } from '../types';
 import { cutAt, FEW, makeMesh, Multiplication, settle, type FewGroup, type Mesh } from '../core-regions';
 import { latticeConstants } from '../lattice';
-import { coreStretch } from './core-expansion';
+import { coreStretch, rodsLowered } from './core-expansion';
 import { BORON_REF_WATER_DENSITY, getSolidModeratorTemps, coreCoolantAggregate, normalizedNeutronSource, requireCoreCoolant } from './neutronics';
 
 /** Where a bank is, 0 in and 1 out, for the core's one rod position. */
@@ -99,7 +99,12 @@ function readCore(n: NeutronicsState, state: SimulationState): number[] {
   // (all the fuel is as long as its mean temperature makes it)
   const size = n.expansion ? coreStretch(n, state, fuelHeat / fuelMass) : {};
   out.push(boron, even, size.fuelStretch ?? 1, size.widthStretch ?? 1, size.aroundDensity ?? NaN);
-  for (const bank of r.banks) out.push(bankPosition(bank, n.controlRodPosition));
+  // (drives from below stand in what comes in, and push their rods the other way: left alone)
+  const down = rodsLowered(n, state);
+  for (const bank of r.banks) {
+    const at = bankPosition(bank, n.controlRodPosition);
+    out.push(down && !bank.fromBelow ? Math.min(1, Math.max(0, at - down)) : at);
+  }
   return out;
 }
 

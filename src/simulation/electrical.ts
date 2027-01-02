@@ -373,6 +373,8 @@ function motorDemandW(p: PumpState, conns: Map<string, FlowConnection>): number 
     return p.ratedFlow * G * p.ratedHead * s * (Math.abs(head) / p.ratedHead + 1 / p.efficiency - 1) / MOTOR_EFFICIENCY;
   }
   const hydraulic = Math.abs(mdot * G * head);
+  // (no motor, no rotor: its losses are in its windings and the metal)
+  if (p.pumpType === 'electromagnetic') return hydraulic + (1 / p.efficiency - 1) * p.ratedFlow * G * p.ratedHead * s * s;
   const losses = (1 / p.efficiency - 1) * p.ratedFlow * G * p.ratedHead * s * s * s;
   return (hydraulic + losses) / MOTOR_EFFICIENCY;
 }

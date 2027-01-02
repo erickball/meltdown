@@ -404,8 +404,9 @@ export interface PumpComponent extends ComponentBase {
   ratedFlow: number;    // kg/s at full speed
   ratedHead: number;    // meters of head
   /** 'compressor': a gas compressor, whose curve is in volume flow and whose
-   *  gas shrinks as it is squeezed (simulation/operators/compressor.ts). */
-  pumpType?: 'centrifugal' | 'positive' | 'compressor';
+   *  gas shrinks as it is squeezed (simulation/operators/compressor.ts).
+   *  'electromagnetic': pushes a liquid metal and has no rotor to coast. */
+  pumpType?: 'centrifugal' | 'positive' | 'compressor' | 'electromagnetic';
   /** Compressor: inlet gas density at the rated point, kg/m3. Frozen from the
    *  gas it is built holding when absent. */
   ratedInletDensity?: number;
@@ -633,10 +634,14 @@ export interface CoreBarrelComponent extends ComponentBase {
   // that corrodes the SiC layer of hot UO2 particles (simulation/triso.ts).
   // Separate from fuelMaterial, which is the rod cores' choice.
   kernelMaterial?: 'UO2' | 'UCO';
+  /** What is between the fuel and its cladding. Sodium: metal fuel's, which swells. Default helium. */
+  gapFill?: 'helium' | 'sodium';
   /** Rod cores. Steel goes with lead, zircaloy with water. Default zircaloy. */
   cladMaterial?: 'zircaloy' | 'stainless-steel';
   /** Share of a rod core's room taken by steel besides the cladding (the boxes round bundles). Default 0. */
   steelFraction?: number;
+  /** A core of rods in liquid metal: share of what is round it that is steel, the rest coolant. Default a fifth. */
+  reflectorSteel?: number;
   reflectorThickness?: number;  // Graphite reflector thickness (m), default 0
   /**
    * K - the graphite reflector's starting temperature, both shells. Absent

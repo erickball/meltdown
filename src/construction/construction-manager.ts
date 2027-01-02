@@ -51,6 +51,7 @@ import { buildGhost } from '../game/build-queue';
 import { terrainHeightAt } from '../simulation/terrain';
 import { coolantById } from '../simulation/coolant';
 import { amongRods, cannotHold, fillWith, liquidsClash, portCoolant, portFluid, refillCircuit, startingConditions } from '../simulation/plant-coolants';
+import { EM_EFFICIENCY } from '../simulation/operators/pump-curve';
 import { ambientAir, DEFAULT_FORM_LOSS } from '../simulation/factory';
 import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
 import { pipeSegmentCount } from './pipe-rules';
@@ -300,8 +301,13 @@ function setHxGasFill(
 }
 
 /** What a core of rods is made of besides its fuel, from its dialog. */
-function rodMaterials(props: Record<string, any>): { cladMaterial: string; steelFraction: number } {
-  return { cladMaterial: props.cladMaterial ?? 'zircaloy', steelFraction: (props.steelPct ?? 0) / 100 };
+function rodMaterials(props: Record<string, any>): { cladMaterial: string; steelFraction: number; reflectorSteel?: number; gapFill?: 'sodium' } {
+  const steel = props.cladMaterial === 'stainless-steel';
+  return {
+    cladMaterial: props.cladMaterial ?? 'zircaloy', steelFraction: (props.steelPct ?? 0) / 100,
+    reflectorSteel: steel && props.reflectorSteelPct !== undefined ? props.reflectorSteelPct / 100 : undefined,
+    gapFill: steel && props.gapFill === 'sodium' ? 'sodium' : undefined,
+  };
 }
 
 const CUT_NEEDS_BARREL = 'Only a core in a reactor vessel can be cut into levels and rings. Set both to 1, or put it in a reactor vessel.';
@@ -968,9 +974,14 @@ export class ConstructionManager {
           // No metres of steam at room temperature to begin with: a dry casing
           if (gasFilled(props.initialNcg)) pumpFluid.pressure = MIN_STEAM_PRESSURE_PA;
         }
-        (pump as any).efficiency = (props.efficiency ?? 85) / 100; // % to 0-1
+        (pump as any).efficiency = (pump.pumpType === 'electromagnetic' ? props.emEfficiency ?? 100 * EM_EFFICIENCY : props.efficiency ?? 85) / 100; // % to 0-1
         (pump as any).npshRequired = props.npshRequired ?? 5; // m
 
+        const unfit = cannotHold(pump, props.coolant ?? 'water', this.plantState);
+        if (unfit) {
+          this.lastRefusal = unfit;
+          return null;
+        }
         this.plantState.components.set(id, pump);
         (pump as any).nqa1 = props.nqa1 ?? false;
         break;
@@ -4796,9 +4807,8 @@ export class ConstructionManager {
       if (properties.flywheelInertia !== undefined) {
         component.flywheelInertia = properties.flywheelInertia;
       }
-      if (properties.efficiency !== undefined) {
-        component.efficiency = properties.efficiency / 100; // % to 0-1
-      }
+      const share = component.pumpType === 'electromagnetic' ? properties.emEfficiency : properties.efficiency;
+      if (share !== undefined) component.efficiency = share / 100; // % to 0-1
       if (properties.npshRequired !== undefined) {
         component.npshRequired = properties.npshRequired;
       }
@@ -5249,6 +5259,8 @@ export class ConstructionManager {
     if (properties.steelPct !== undefined) {
       component.steelFraction = properties.steelPct / 100;
     }
+    if (properties.reflectorSteelPct !== undefined) component.reflectorSteel = properties.reflectorSteelPct / 100;
+    if (properties.gapFill !== undefined) component.gapFill = properties.gapFill;
     if (properties.coreBaffle !== undefined) {
       component.coreBaffle = properties.coreBaffle;
     }
@@ -5674,7 +5686,7 @@ export class ConstructionManager {
           (coreBarrel as any).cladThickness = container.cladThickness;
           (coreBarrel as any).pelletCladGap = container.pelletCladGap;
           coreBarrel.coreBaffle = container.coreBaffle;
-          for (const what of ['cladMaterial', 'plutonium', 'steelFraction']) (coreBarrel as any)[what] = container[what];
+          for (const what of ['cladMaterial', 'plutonium', 'steelFraction', 'reflectorSteel', 'gapFill']) (coreBarrel as any)[what] = container[what];
           (coreBarrel as any).coreDiameter = container.coreDiameter;
           Object.assign(coreBarrel, fuelFromDialog(coreProperties));
           (coreBarrel as any).autoPoison = container.autoPoison;

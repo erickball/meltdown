@@ -389,7 +389,7 @@ export function estimatePipeCost(props: {
 export function estimatePumpCost(props: {
   ratedFlow: number;        // kg/s
   ratedHead: number;        // m
-  pumpType: 'centrifugal' | 'positive' | 'compressor';
+  pumpType: 'centrifugal' | 'positive' | 'compressor' | 'electromagnetic';
   onTurbineShaft?: boolean; // driven by a turbine: no motor to buy
   pressureRating?: number;  // bar - casing design pressure
   nqa1: boolean;

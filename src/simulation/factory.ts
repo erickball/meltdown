@@ -39,7 +39,7 @@ import {
 } from './gas-properties';
 import { deriveNeutronics, deriveControlRodWorth, LatticeParams } from './lattice';
 import { coolantOf } from './coolant';
-import { coreStretch, METAL_ROUND_CORE, STEEL_ROUND_CORE, type CoreExpansion } from './operators/core-expansion';
+import { addRodDrives, coreStretch, METAL_ROUND_CORE, STEEL_ROUND_CORE, type CoreExpansion } from './operators/core-expansion';
 import { STEEL_PIN_PRESSURE } from './operators/steel-pins';
 import { fuelDensity, fuelMakeupOf, fuelSolid, KERNEL_PACKING, ownNeutrons } from './fuel-makeup';
 import {
@@ -126,7 +126,7 @@ import { ROUGHNESS_DRAWN_TUBING, type FrictionPassage } from './pipe-friction';
 import { rodCellFoot, rodLevelFluid, rodLevelPath, wireRodCells, bundleRadialPath } from './core-rods';
 import { collapseInlineValves } from './collapse-valves';
 import { bundleRadiatingArea, divideWall, wallCuts } from './wall-sections';
-import { pumpDischargePaths, pumpInertiaTime } from './operators/pump-curve';
+import { EM_EFFICIENCY, EM_FIELD_TIME, pumpDischargePaths, pumpInertiaTime } from './operators/pump-curve';
 
 // Minimum steam pressure to keep water above freezing (at 1°C = 274.15 K)
 const MIN_STEAM_PRESSURE_PA = saturationPressure(274.15); // ~657 Pa
@@ -2745,6 +2745,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
     startLayers(node);
   }
 
+  addRodDrives(state, state.neutronics, plantState.components.get(state.neutronics.coreId ?? '')?.label ?? 'Core');
   state.scenario = initScenarioState(plantState.scenario);
   if (plantState.consequences?.enabled) state.releaseLog = createReleaseLog(state);
 
@@ -3883,12 +3884,12 @@ function pumpCasingHeight(pump: { diameter?: number; ports?: Array<{ position: {
  */
 function createPumpStateFromComponent(component: PlantComponent): PumpState | null {
   const pump = component as any;
-  const isRunning = pump.running ?? true;
+  const isRunning = pump.running ?? true, electromagnetic = pump.pumpType === 'electromagnetic';
   const rating = {
     ratedHead: pump.ratedHead || 150,
     ratedFlow: pump.ratedFlow || 1000,
     // Read the same way by the motor sizing in electrical-rules.ts
-    efficiency: pump.efficiency ?? MOTOR_PUMP_EFFICIENCY,
+    efficiency: pump.efficiency ?? (electromagnetic ? EM_EFFICIENCY : MOTOR_PUMP_EFFICIENCY),
   };
 
   return {
@@ -3909,8 +3910,8 @@ function createPumpStateFromComponent(component: PlantComponent): PumpState | nu
     ...rating,
     motorElevation: 0,     // Set by the caller, which knows the ground
     connectedFlowPath: '', // Set later when connections are processed
-    rampUpTime: 5.0,
-    inertiaTime: pumpInertiaTime(rating, pump.ratedRpm ?? DEFAULT_PUMP_RPM, pump.flywheelInertia ?? 0),
+    rampUpTime: electromagnetic ? EM_FIELD_TIME : 5.0,
+    inertiaTime: electromagnetic ? EM_FIELD_TIME : pumpInertiaTime(rating, pump.ratedRpm ?? DEFAULT_PUMP_RPM, pump.flywheelInertia ?? 0),
     npshRequired: pump.npshRequired || 5,  // Default 5m NPSHr
     // The dialog's "Pump Type" is stored as pumpType (component-properties.ts,
     // construction-manager.ts); `pump.type` is the component KIND, 'pump'.
@@ -4005,7 +4006,8 @@ export function coreFuelMaterial(component: PlantComponent): FuelSolid {
  *
  * Helium fill unless the component says otherwise, expressed as a
  * GasComposition so the gap's conductivity comes from the same
- * mixtureThermalConductivity every other gas path in the model uses.
+ * mixtureThermalConductivity every other gas path in the model uses. Or
+ * sodium (`gapFill`), as round metal fuel.
  */
 export function coreFuelGap(component: PlantComponent): FuelGap {
   const c = component as any;
@@ -4014,6 +4016,7 @@ export function coreFuelGap(component: PlantComponent): FuelGap {
     (c.fillGasPressure ?? 20) * 1e5,          // bar -> Pa
   );
   gap.width = (c.pelletCladGap ?? 0) * 1e-6;  // microns -> m
+  if (c.gapFill === 'sodium') gap.sodium = true;
   gap.contactPressure = (c.pelletContactPressure ?? 0) * 1e6;  // MPa -> Pa
   if (!(gap.width >= 0) || !(gap.contactPressure >= 0) || !(gap.fillGasPressure > 0)) {
     throw new Error(
@@ -4390,11 +4393,14 @@ function metalCoreExpansion(component: PlantComponent, state: SimulationState, f
   const around = state.flowNodes.get(core.containedBy);
   if (!around) throw new Error(`[Factory] Core '${component.id}' stands in ${coolantOf(own).name}, and has to stand in a vessel of it`);
   const levels = coreGrid(core).gasNodeIds, outlet = state.flowNodes.get(levels[levels.length - 1])!;
-  const bottom = own.elevation + (core.coreBottomElevation ?? 0.5) - around.elevation;
+  const bottom = own.elevation + (core.coreBottomElevation ?? 0.5) - around.elevation, { activeHeight, diameter: coreDiameter } = coreCylinder(component), top = bottom + activeHeight;
+  const head = own.elevation + core.height - around.elevation;
   return {
     fuel: coreFuelMaterial(component), plateNodeId: `${component.id}-plate`, outletNodeId: outlet.id, aroundNodeId: around.id,
-    bottom, top: bottom + coreCylinder(component).activeHeight,
+    bottom, top,
     refFuel: fuelTemp, refPlate: around.fluid.temperature, refOutlet: outlet.fluid.temperature,
+    overShare: coreDiameter / (2 * coreDiameter + 4 * activeHeight),
+    drives: Math.max(0, head - top), wall: head - bottom, refWall: around.fluid.temperature,
   };
 }
 
@@ -4505,7 +4511,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
       ...(coolantNode?.fluid.coolant !== undefined ? { coolant: coolantNode.fluid.coolant } : {}),
       refCoolantTemp: coreCoolant?.temperature,
       reflectorThickness: vessel.reflectorThickness ?? 0,
-      ...(expansion ? { reflectorThickness: METAL_ROUND_CORE, reflectorSteel: STEEL_ROUND_CORE, refAroundDensity: coreStretch({ expansion } as NeutronicsState, state!, 0).aroundDensity } : {}),
+      ...(expansion ? { reflectorThickness: METAL_ROUND_CORE, reflectorSteel: vessel.reflectorSteel ?? STEEL_ROUND_CORE, refAroundDensity: coreStretch({ expansion } as NeutronicsState, state!, 0).aroundDensity } : {}),
     };
     if (lattice) latticeParams = lattice;
     derivedCoeffs = deriveNeutronics(latticeParams);

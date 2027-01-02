@@ -828,7 +828,7 @@ function addComponent(ctx: Ctx, c: PlantComponent): void {
       const s = ((c as { diameter?: number }).diameter || 0.3) * 1.3;
       // A pump hung inside a vessel (a circulator) has no floor under it for legs
       const holder = c.containedBy ? ctx.plant.components.get(c.containedBy) : undefined;
-      addPieces(ctx, equipment.pump(id, { x: cx, y: cy, z: z0 + 1.1 * s }, s, flowNode(nodeId(c)), !holder || holder.type === 'building'));
+      addPieces(ctx, (c.type === 'pump' && c.pumpType === 'electromagnetic' ? equipment.electromagneticPump : equipment.pump)(id, { x: cx, y: cy, z: z0 + 1.1 * s }, s, flowNode(nodeId(c)), !holder || holder.type === 'building', (c as { orientation?: string }).orientation === 'right-left' ? -1 : 1));
       return;
     }
 

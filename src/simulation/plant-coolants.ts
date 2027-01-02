@@ -26,16 +26,21 @@ export function portCoolant(component: PlantComponent, portId: string): string |
   return coolantById(id) === WATER ? undefined : id;
 }
 
+/** What a current can be put through. */
+const METALS = ['lead', 'lead-bismuth', 'sodium', 'nak'];
+
 /** Why rods so clad cannot stand in that liquid, or null if they can. (Sodium
  *  takes the oxygen out of zircaloy's skin and hydrides it: steel is what has been used.) */
 export function amongRods(coolant: string, clad: string | undefined): string | null {
-  const metal = ['lead', 'lead-bismuth', 'sodium', 'nak'].includes(coolant);
-  if (!metal) return 'among fuel rods it has to be water or a liquid metal';
+  if (!METALS.includes(coolant)) return 'among fuel rods it has to be water or a liquid metal';
   return clad === 'stainless-steel' ? null : `zircaloy does not last in hot ${coolantById(coolant).name}, so rods in it need steel cladding`;
 }
 
 /** Why this component cannot hold that liquid, or null if it can. */
 export function cannotHold(c: PlantComponent, coolant: string, plant: PlantState, port = ''): string | null {
+  if (c.type === 'pump' && c.pumpType === 'electromagnetic' && !METALS.includes(coolant)) {
+    return `'${c.id}' (${c.label || c.type}) cannot pump ${coolantById(coolant).name}: an electromagnetic pump drives a current through a liquid metal`;
+  }
   if (coolantById(coolant) === WATER) return null;
   const who = `'${c.id}' (${c.label || c.type}) cannot hold ${coolantById(coolant).name}`;
   if (!PLAIN_COOLANT_TYPES.includes(c.type)) return `${who}: a ${c.type} is only modelled with water or gas`;
@@ -55,8 +60,10 @@ export function cannotHold(c: PlantComponent, coolant: string, plant: PlantState
   }
   if (c.type === 'coreBarrel') return null;   // (it stands in its vessel, which is joined to it)
   const around = c.containedBy ? plant.components.get(c.containedBy) : undefined;
-  if (around && around.type !== 'building' && c.type !== 'pipe') {
-    return `${who} inside '${around.id}': only a building can have it standing in it`;
+  // (a pool-type reactor has its pumps and exchangers in its vessel, in the same liquid)
+  const pooled = around && ['tank', 'reactorVessel'].includes(around.type) && portCoolant(around, '') === coolant;
+  if (around && around.type !== 'building' && !pooled && c.type !== 'pipe') {
+    return `${who} inside '${around.id}': only a building, or a tank or vessel of the same liquid, can have it standing in it`;
   }
   return null;
 }
@@ -72,7 +79,7 @@ export function liquidsClash(from: PlantComponent, fromPortId: string, to: Plant
 export function checkCoolants(plant: PlantState): void {
   for (const c of plant.components.values()) {
     for (const side of c.type === 'heatExchanger' ? ['tube', 'shell'] : ['']) {
-      const held = portCoolant(c, side), no = held && cannotHold(c, held, plant, side);
+      const held = portCoolant(c, side), no = (held || c.type === 'pump') && cannotHold(c, held ?? 'water', plant, side);
       if (no) throw new Error(`[Factory] ${no}`);
     }
   }

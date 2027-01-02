@@ -44,6 +44,7 @@ import {
   mixtureThermalConductivity, type GasComposition,
 } from './gas-properties';
 import { SIGMA_SB } from './graphite';
+import { SODIUM } from './plain-liquid';
 
 /**
  * The solids this module knows. Graphite is deliberately NOT in here: it has
@@ -699,6 +700,8 @@ export interface FuelGap {
   /** Fill-gas pressure (Pa). Only enters through the temperature-jump
    *  distance, which is why a rough value is enough. */
   fillGasPressure: number;
+  /** Sodium in it in place of gas, as round metal fuel: 20 times better than helium at the same width. */
+  sodium?: boolean;
   /**
    * Pellet-clad interfacial contact pressure (Pa). Zero means "just touching":
    * the surfaces meet at their asperities and the gas trapped between them
@@ -762,6 +765,7 @@ export function gapConductance(
   cladTempK: number,
 ): number {
   const T_gap = 0.5 * (pelletSurfaceTempK + cladTempK);
+  if (gap.sodium) return SODIUM.liquidThermalConductivity(T_gap) / Math.max(gap.width, PELLET_ROUGHNESS + CLAD_ROUGHNESS);
 
   // --- gas conduction. Temperature-jump distance from kinetic theory
   // (Kennard): g = (2-a)/a * 2 gamma/(gamma+1) * lambda / Pr, with lambda the

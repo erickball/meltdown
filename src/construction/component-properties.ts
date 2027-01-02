@@ -377,6 +377,9 @@ export function readComponentOption(optionName: string, component: Record<string
     return defaultValue;
   }
 
+  if (component.type === 'pump' && optionName === 'emEfficiency') {
+    return component.pumpType === 'electromagnetic' && component.efficiency !== undefined ? 100 * component.efficiency : defaultValue;
+  }
   if (component.type === 'pump' && optionName === 'ratedRpm') {
     if (component.ratedRpm !== undefined) return component.ratedRpm;
     // Older plants stored the dialog's RPM as speed = rpm / 3600

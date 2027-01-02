@@ -37,6 +37,18 @@
  * PD_RELIEF_SETTING times the rated head and passes the pump's whole delivery
  * PD_RELIEF_ACCUMULATION above that. The flow is a volume, so with gas in the
  * casing the same turn carries less mass.
+ *
+ * ELECTROMAGNETIC pumps push a liquid metal with a current through it across a
+ * magnetic field. The push falls in a straight line as the metal moves, for its
+ * motion through the field makes a voltage against the current:
+ *
+ *   H/H_rated = 1.65 * s² - 0.55 * s * Q/Q_rated - 0.1 * (Q/Q_rated)²
+ *
+ * with `s` the share of full voltage and frequency and the last term friction in
+ * the duct. So no flow has 1.65 times the rated head and no head 2.3 times the
+ * rated flow. (That shape is a choice: machines are built with steeper and with
+ * flatter ones.) Nothing turns, so nothing coasts: without power the push is gone
+ * at once, and what is left is a pipe.
  */
 import { type Coolant } from '../coolant';
 
@@ -52,6 +64,13 @@ export const PD_RELIEF_ACCUMULATION = 0.125;
 /** Loss of reverse flow through an impeller: rated heads at rated flow. */
 export const REVERSE_LOSS = 1.0;
 
+/** An electromagnetic pump: rated heads at no flow, lost by moving through the field, and in the duct. */
+const EM_PUSH = 1.65, EM_DRAG = 0.55, EM_DUCT = 0.1;
+/** s: how soon its field is gone, and is there again. */
+export const EM_FIELD_TIME = 0.2;
+/** Of an electromagnetic pump whose maker states none: most of the rest heats the metal. */
+export const EM_EFFICIENCY = 0.4;
+
 /** Bearing and seal friction, share of rated torque. It is what finally stops a rotor. */
 const DRY_FRICTION = 0.01;
 
@@ -60,7 +79,7 @@ interface PumpLike {
   ratedFlow: number;      // kg/s
   effectiveSpeed: number; // 0-1
   /** A compressor's head is a pump's read at its volume flow: compressor.ts. */
-  pumpType?: 'centrifugal' | 'positive' | 'compressor';
+  pumpType?: 'centrifugal' | 'positive' | 'compressor' | 'electromagnetic';
 }
 
 /**
@@ -106,6 +125,12 @@ export function pumpLaw(
   }
   const gH = pump.ratedHead * rho * g;
   const perFlow2 = 1 / (pump.ratedFlow * pump.ratedFlow);
+  if (pump.pumpType === 'electromagnetic') {
+    return {
+      shutoff: EM_PUSH * s * s * gH * factor, lin: EM_DRAG * s * gH * factor / pump.ratedFlow,
+      quad: EM_DUCT * gH * perFlow2, reverseQuad: EM_DUCT * gH * perFlow2,
+    };
+  }
   return {
     shutoff: 1.25 * s * s * gH * factor,
     lin: 0,
@@ -167,6 +192,7 @@ export function coastingRate(
   pump: PumpLike & { efficiency: number; inertiaTime: number }, massFlowRate: number,
   torque = fluidTorque(pump, massFlowRate),
 ): number {
+  if (pump.pumpType === 'electromagnetic') return -pump.effectiveSpeed / EM_FIELD_TIME;
   if (pump.effectiveSpeed > 0) return -(torque + DRY_FRICTION) / pump.inertiaTime;
   return Math.max(0, -torque - DRY_FRICTION) / pump.inertiaTime;
 }
