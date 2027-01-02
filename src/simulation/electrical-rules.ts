@@ -100,16 +100,30 @@ export interface LoadSpec {
   what: string;
 }
 
+type PlantParts = ReadonlyMap<string, { type: string }>;
+
+/** The turbine whose speed governor works this valve as its bypass, if one does (electrical.ts). */
+export function governorOfBypass(component: Record<string, any>, parts: PlantParts): Record<string, any> | undefined {
+  if (component.type !== 'valve' || !component.id) return undefined;
+  for (const t of parts.values()) {
+    if (t.type === 'turbine-generator' && (t as Record<string, any>).bypassValveId === component.id) return t;
+  }
+  return undefined;
+}
+
 /**
  * Whether a plant component needs electrical power, and what kind. Null for
  * anything that does not: tanks without heaters, pipes, check and spring
- * relief valves (self-actuated), turbine-driven pumps (steam is their power).
+ * relief valves (self-actuated), turbine-driven pumps (steam is their power),
+ * compressors on a turbine's shaft, a bypass valve worked by a turbine's
+ * governor (it has to open when the plant's power is lost).
  *
  * The defaults read here are the factory's defaults for the same fields.
  */
-export function loadSpecFor(component: Record<string, any>): LoadSpec | null {
+export function loadSpecFor(component: Record<string, any>, parts: PlantParts): LoadSpec | null {
   switch (component.type) {
     case 'pump': {
+      if (component.shaftTurbineId) return null;   // a turbine turns it
       const w = pumpMotorRatedW(component.ratedFlow || 1000, component.ratedHead || 150, component.efficiency);
       return { kind: 'pump', voltageClass: w >= MV_MOTOR_MIN_W ? 'mv' : 'lv', ratedW: w + traceRating(component), what: 'pump motor' };
     }
@@ -125,9 +139,10 @@ export function loadSpecFor(component: Record<string, any>): LoadSpec | null {
     }
     case 'valve': {
       const vt = component.valveType;
-      if (vt === 'porv') return { kind: 'porv', voltageClass: 'dc', ratedW: 0, what: 'PORV solenoid' };
+      const governed = governorOfBypass(component, parts) !== undefined;
+      if (vt === 'porv' && !governed) return { kind: 'porv', voltageClass: 'dc', ratedW: 0, what: 'PORV solenoid' };
       const heat = traceRating(component);
-      if (vt === 'check' || vt === 'relief') {
+      if (vt === 'check' || vt === 'relief' || governed) {
         return heat > 0 ? { kind: 'heater', voltageClass: 'lv', ratedW: heat, what: 'trace heating' } : null;
       }
       return { kind: 'mov', voltageClass: 'lv', ratedW: heat, what: 'valve motor operator' };
@@ -201,7 +216,7 @@ export function describeRequirement(req: SupplyRequirement): string {
  * and, for a bus, `backupPowerSupplyId`), or null if it takes no feed at all
  * (switchyards and diesels are sources; most components are not electrical).
  */
-export function supplyRequirementFor(component: Record<string, any>): SupplyRequirement | null {
+export function supplyRequirementFor(component: Record<string, any>, parts: PlantParts): SupplyRequirement | null {
   switch (component.type) {
     case 'bus': return { kind: 'exact', voltage: component.voltage, dc: !!component.dc };
     case 'transformer': return { kind: 'exact', voltage: component.primaryVoltage, dc: false };
@@ -212,7 +227,7 @@ export function supplyRequirementFor(component: Record<string, any>): SupplyRequ
     case 'turbine-generator':
       return null;
   }
-  const load = loadSpecFor(component);
+  const load = loadSpecFor(component, parts);
   return load ? { kind: 'class', voltageClass: load.voltageClass } : null;
 }
 

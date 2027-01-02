@@ -90,9 +90,9 @@ test('without power the vacuum goes', () => {
   fansOf(w.state, 'hall')[0].powered = false;
   run(w, 900, 1);
   assert(Math.abs(vacuum(w)) < before / 20, `${before} Pa before, ${vacuum(w)} after`);
-  const load = loadSpecFor({ type: 'building', fanFlow: 2 })!, d = exhaustDesign({ fanFlow: 2 })!;
+  const load = loadSpecFor({ type: 'building', fanFlow: 2 }, new Map())!, d = exhaustDesign({ fanFlow: 2 })!;
   between(load.ratedW / (2 * d.total / 0.7 / 0.95), 0.999, 1.001, 'motor, W');
-  assert(loadSpecFor({ type: 'building' }) === null, 'a building with no fan wants power');
+  assert(loadSpecFor({ type: 'building' }, new Map()) === null, 'a building with no fan wants power');
 });
 
 test('stopped, it still vents through the filters; and nothing comes back down', () => {

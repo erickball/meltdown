@@ -3,6 +3,7 @@ import { ViewState, Point, PlantState, PlantComponent, ControllerComponent, Swit
 import { SimulationState, getReactorPowerState, getTurbineCondenserState, pebbleSpillFlows, pebbleHeapStates } from '../simulation';
 import { ComponentSpriteCache, LayerCache, quantizedKey, keyAnimates } from './sprite-cache';
 import { renderComponent, renderChutePebbles, getTimeSeed, formatCorePowerLabel, worldToScreen, renderFlowConnectionArrows, renderPressureGauge, renderThermometers, gaugeNodesByComponent, ConnectionScreenEndpoints, renderBurstOverlays, standInInfo, renderBuildingFloor, renderBuildingFrontEdge, projectCircleToEllipse, buildingExtent, buildingWallThicknessM, flowConnectionIdForPlantConnection, openingArrowEndpoints, getComponentVisualHeight, findPlantConnectionForFlowId } from './components';
+import { connectionBore } from '../construction/unstated-connection';
 import { connectionLabelLines, drawConnectionLabel } from './connection-label';
 import {
   IsometricConfig,
@@ -3520,7 +3521,7 @@ export class PlantCanvas {
     const lifted = liftRoute(a, axisOf(fromComponent, fromAnchor, plan[0]), plan,
       b, axisOf(toComponent, toAnchor, plan[plan.length - 1]),
       fromAnchor?.vertical ?? null, toAnchor?.vertical ?? null);
-    const bore = connection.flowArea && connection.flowArea > 0 ? Math.sqrt(4 * connection.flowArea / Math.PI) : 0.3;
+    const bore = connectionBore(connection, this.plantState.components);
     // A pipe laid up to the body of what it joins, or on into it, meets it there: the joint is all there is to draw
     const joins = (pipe: PlantComponent, end: Point3, body: PlantComponent) => pipe.type === 'pipe' && body.type !== 'pipe' &&
       body.type !== 'pump' && body.type !== 'turbine-driven-pump' && body.type !== 'valve' &&
@@ -3555,7 +3556,7 @@ export class PlantCanvas {
     if (!a || !b) return null;
     // Laid from the duct, then put in the connection's own from -> to order
     // (the flow arrow reads its direction off the run)
-    const bore = connection.flowArea && connection.flowArea > 0 ? Math.sqrt(4 * connection.flowArea / Math.PI) : 0.3;
+    const bore = connectionBore(connection, this.plantState.components);
     const path = this.clearOfEquipment(connection, fromComponent, toComponent,
       ductIsFrom ? ductContinuation(a, b) : ductContinuation(b, a).reverse(), [], bore / 2,
       nozzleDirection(fromComponent, connection.fromPortId, null, a, bore / 2, toComponent.position),

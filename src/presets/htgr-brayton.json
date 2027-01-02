@@ -1,0 +1,1481 @@
+{
+  "components": [
+    [
+      "bui-1",
+      {
+        "id": "bui-1",
+        "type": "building",
+        "label": "Reactor & Power Conversion Building",
+        "position": {
+          "x": 57,
+          "y": 80
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "shape": "cylinder",
+        "height": 45,
+        "diameter": 48,
+        "wallThickness": 1.2,
+        "steelFraction": 0.05,
+        "pressureRating": 4.14,
+        "fillLevel": 0,
+        "ports": [
+          {
+            "id": "bui-1-north",
+            "position": {
+              "x": 0,
+              "y": -24
+            },
+            "direction": "both"
+          },
+          {
+            "id": "bui-1-south",
+            "position": {
+              "x": 0,
+              "y": 24
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 293,
+          "pressure": 101325,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "initialNcg": {
+          "N2": 0.78,
+          "O2": 0.21,
+          "Ar": 0.009
+        },
+        "nqa1": true,
+        "simNodeId": "bui-1"
+      }
+    ],
+    [
+      "rv-1",
+      {
+        "id": "rv-1",
+        "type": "reactorVessel",
+        "label": "HTGR Vessel",
+        "position": {
+          "x": 40,
+          "y": 80
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "innerDiameter": 5.4,
+        "wallThickness": 0.25,
+        "height": 12,
+        "pressureRating": 90,
+        "fillLevel": 0,
+        "barrelDiameter": 4.7,
+        "barrelThickness": 0.05,
+        "barrelBottomGap": 1,
+        "barrelTopGap": 1,
+        "coreBarrelId": "cb-1",
+        "ports": [
+          {
+            "id": "rv-1-cold-leg",
+            "position": {
+              "x": -2,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "rv-1-core-in",
+            "position": {
+              "x": 0,
+              "y": 2
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 765.8496483898712,
+          "pressure": 7.0,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0,
+          "ncg": {
+            "N2": 0,
+            "O2": 0,
+            "H2": 0,
+            "He": 61993.55194911971,
+            "CO": 0,
+            "CO2": 0,
+            "Xe": 5.459167006812499e-08,
+            "Ar": 0,
+            "FuelVapor": 0,
+            "HCl": 0
+          },
+          "volume": 56.39708591908055,
+          "gasVolume": 56.39708591908055,
+          "steamPressure": 7.0
+        },
+        "nqa1": true,
+        "containedBy": "bui-1",
+        "initialNcg": {
+          "H2": 0,
+          "He": 69.99506505999948,
+          "CO": 0,
+          "Xe": 6.163782164455725e-11
+        },
+        "powerSupplyId": "bus-1",
+        "simNodeId": "rv-1"
+      }
+    ],
+    [
+      "cb-1",
+      {
+        "id": "cb-1",
+        "type": "coreBarrel",
+        "label": "Pebble Core",
+        "position": {
+          "x": 40,
+          "y": 80
+        },
+        "rotation": 0,
+        "elevation": 1,
+        "innerDiameter": 3.1,
+        "thickness": 0.05,
+        "height": 10,
+        "bottomGap": 1,
+        "topGap": 1,
+        "fuelRodCount": 8,
+        "fuelTemperature": 1111.0716685309317,
+        "fuelMeltingPoint": 2800,
+        "activeFuelHeight": 9,
+        "coreBottomElevation": 0.3,
+        "controlRodCount": 4,
+        "controlRodPosition": 0.7181417480994328,
+        "initializeCritical": true,
+        "excessReactivity": 0.025,
+        "initialPower": 250000000,
+        "controlRodWorth": 0.09,
+        "ports": [
+          {
+            "id": "cb-1-inlet",
+            "position": {
+              "x": 0,
+              "y": 5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "cb-1-outlet",
+            "position": {
+              "x": 0,
+              "y": -5
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 1084.7448139316118,
+          "pressure": 6.941,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0,
+          "ncg": {
+            "N2": 0,
+            "O2": 0,
+            "H2": 0,
+            "He": 23269.996074471142,
+            "CO": 0,
+            "CO2": 0,
+            "Xe": 2.0537277765134552e-08,
+            "Ar": 0,
+            "FuelVapor": 0,
+            "HCl": 0
+          },
+          "volume": 30.237829290801763,
+          "gasVolume": 30.237829290801763,
+          "steamPressure": 6.941
+        },
+        "nqa1": true,
+        "containedBy": "rv-1",
+        "fuelForm": "pebbles",
+        "pebbleDiameter": 60,
+        "pebbleCount": 400000,
+        "heavyMetalPerPebble": 7,
+        "enrichment": 0.085,
+        "reflectorThickness": 0.8,
+        "thermalPower": 250000000,
+        "initialNcg": {
+          "H2": 0,
+          "He": 69.40764833860577,
+          "CO": 0,
+          "Xe": 6.125674230424735e-11
+        },
+        "simNodeId": "cb-1",
+        "bedFillFraction": 0.9999999999999913,
+        "matrixStartTemperature": 1100.187518870498,
+        "reflectorStartTemperature": {
+          "inner": 1027.0756928361386,
+          "outer": 831.4491948846703
+        }
+      }
+    ],
+    [
+      "gt-1",
+      {
+        "id": "gt-1",
+        "type": "turbine-generator",
+        "label": "Helium Turbine-Generator",
+        "position": {
+          "x": 57,
+          "y": 84
+        },
+        "elevation": 9.5,
+        "width": 8,
+        "height": 3,
+        "orientation": "left-right",
+        "generatorEnd": "exhaust",
+        "turbineType": "gas",
+        "stages": 1,
+        "running": true,
+        "power": 0,
+        "ratedPower": 103000000,
+        "ratedSteamFlow": 137.5,
+        "efficiency": 0.9,
+        "governorValve": 1,
+        "generatorEfficiency": 0.985,
+        "inertiaH": 4,
+        "ports": [
+          {
+            "id": "gt-1-inlet",
+            "position": {
+              "x": -4,
+              "y": 0
+            },
+            "direction": "in"
+          },
+          {
+            "id": "gt-1-outlet",
+            "position": {
+              "x": 4,
+              "y": 1.2
+            },
+            "direction": "out"
+          }
+        ],
+        "designInletPressure": 7000000,
+        "inletFluid": {
+          "temperature": 782.7002406156726,
+          "pressure": 2.713,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "initialNcg": {
+          "H2": 0,
+          "He": 27.128711356297735,
+          "CO": 0,
+          "Xe": 2.3940774694885847e-11
+        },
+        "outletFluid": {
+          "temperature": 822,
+          "pressure": 2.713,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "pressureRating": 100,
+        "material": "alloy-800h",
+        "bypassValveId": "val-bypass-1",
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "rotation": 0,
+        "simNodeId": "gt-1",
+        "designStageDrops": [
+          1846867.2818242204
+        ],
+        "designConeConstant": 0.032507934944762513,
+        "rotorSpeed": 1,
+        "generatorOnline": true,
+        "turbineTripped": false,
+        "governorReset": 0
+      }
+    ],
+    [
+      "comp-1",
+      {
+        "id": "comp-1",
+        "type": "pump",
+        "pumpType": "compressor",
+        "label": "Helium Compressor",
+        "position": {
+          "x": 64,
+          "y": 76
+        },
+        "elevation": 2,
+        "diameter": 1,
+        "running": true,
+        "speed": 1,
+        "ratedFlow": 137.5,
+        "ratedHead": 74600,
+        "efficiency": 0.88,
+        "shaftTurbineId": "gt-1",
+        "orientation": "left-right",
+        "volume": 6,
+        "ports": [
+          {
+            "id": "comp-1-inlet",
+            "position": {
+              "x": -0.6,
+              "y": 0
+            },
+            "direction": "in"
+          },
+          {
+            "id": "comp-1-outlet",
+            "position": {
+              "x": 0.6,
+              "y": 0
+            },
+            "direction": "out"
+          }
+        ],
+        "fluid": {
+          "temperature": 301.93345369407564,
+          "pressure": 2.667,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0,
+          "ncg": {
+            "N2": 0,
+            "O2": 0,
+            "H2": 0,
+            "He": 6373.604637477899,
+            "CO": 0,
+            "CO2": 0,
+            "Xe": 5.6184524876256805e-09,
+            "Ar": 0,
+            "FuelVapor": 0,
+            "HCl": 0
+          },
+          "volume": 6,
+          "gasVolume": 6,
+          "steamPressure": 2.667
+        },
+        "initialNcg": {
+          "H2": 0,
+          "He": 26.66730652016311,
+          "CO": 0,
+          "Xe": 2.3507732778946865e-11
+        },
+        "pressureRating": 100,
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "rotation": 0,
+        "simNodeId": "comp-1",
+        "ratedInletDensity": 4.166457413322251,
+        "simPumpId": "comp-1"
+      }
+    ],
+    [
+      "hx-1",
+      {
+        "id": "hx-1",
+        "type": "heatExchanger",
+        "label": "Recuperator",
+        "position": {
+          "x": 73,
+          "y": 84
+        },
+        "elevation": 3,
+        "width": 2.5,
+        "height": 15.5,
+        "hxType": "straight",
+        "tubeModel": "sectioned",
+        "tubeCount": 30000,
+        "tubeOD": 0.01,
+        "plenumLength": 1,
+        "orientation": "vertical",
+        "pressureRating": 60,
+        "tubePressureRating": 100,
+        "shellPressureRating": 60,
+        "material": "stainless-304",
+        "ports": [
+          {
+            "id": "hx-1-tube-bottom",
+            "position": {
+              "x": 0,
+              "y": 8.75
+            },
+            "direction": "both"
+          },
+          {
+            "id": "hx-1-tube-top",
+            "position": {
+              "x": 0,
+              "y": -8.75
+            },
+            "direction": "both"
+          },
+          {
+            "id": "hx-1-shell-1",
+            "position": {
+              "x": -1.25,
+              "y": 6.5
+            },
+            "direction": "both"
+          },
+          {
+            "id": "hx-1-shell-2",
+            "position": {
+              "x": 1.25,
+              "y": -6.5
+            },
+            "direction": "both"
+          }
+        ],
+        "tubeFluid": {
+          "temperature": 612.825133735514,
+          "pressure": 7.022,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "primaryFluid": {
+          "temperature": 612.825133735514,
+          "pressure": 7.022,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "shellFluid": {
+          "temperature": 635.0209740169887,
+          "pressure": 2.69,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "secondaryFluid": {
+          "temperature": 635.0209740169887,
+          "pressure": 2.69,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "initialNcg": {
+          "H2": 0,
+          "He": 70.22417514212736,
+          "CO": 0,
+          "Xe": 6.187977214936877e-11
+        },
+        "shellInitialNcg": {
+          "H2": 0,
+          "He": 26.919251427145134,
+          "CO": 0,
+          "Xe": 2.374871770576667e-11
+        },
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "rotation": 0,
+        "simNodeId": "hx-1-tube",
+        "tubeZoneTemperatures": [
+          [
+            489.89497745987063,
+            519.4860336466847,
+            549.0740203723877,
+            578.6577305668893,
+            608.2344438498102,
+            637.8012051320051,
+            667.3550116958163,
+            696.8933024735286,
+            726.4147932435726,
+            755.9225404386739
+          ]
+        ]
+      }
+    ],
+    [
+      "cooler-1",
+      {
+        "id": "cooler-1",
+        "type": "condenser",
+        "label": "Precooler",
+        "position": {
+          "x": 56,
+          "y": 75
+        },
+        "elevation": 1,
+        "width": 4,
+        "height": 5,
+        "pressureRating": 60,
+        "heatRejection": 0,
+        "fillLevel": 0,
+        "coolsGas": true,
+        "gasOutletTemperature": 303,
+        "coolingWaterTemp": 293,
+        "coolingWaterFlow": 7000,
+        "coolingCapacity": 147000000,
+        "tubeCount": 20000,
+        "ports": [
+          {
+            "id": "cooler-1-inlet",
+            "position": {
+              "x": -2,
+              "y": -2.5
+            },
+            "direction": "in"
+          },
+          {
+            "id": "cooler-1-outlet",
+            "position": {
+              "x": 2,
+              "y": 1
+            },
+            "direction": "out"
+          }
+        ],
+        "fluid": {
+          "temperature": 301.9092324067332,
+          "pressure": 2.672,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0,
+          "ncg": {
+            "N2": 0,
+            "O2": 0,
+            "H2": 0,
+            "He": 85150.17720051878,
+            "CO": 0,
+            "CO2": 0,
+            "Xe": 7.506776566508076e-08,
+            "Ar": 0,
+            "FuelVapor": 0,
+            "HCl": 0
+          },
+          "volume": 80,
+          "gasVolume": 80,
+          "steamPressure": 2.672
+        },
+        "initialNcg": {
+          "H2": 0,
+          "He": 26.71812709336043,
+          "CO": 0,
+          "Xe": 2.3554502992179402e-11
+        },
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "rotation": 0,
+        "simNodeId": "cooler-1",
+        "powerSupplyId": "bus-2",
+        "coolingWaterRunning": true,
+        "coolingWaterSpeed": 1
+      }
+    ],
+    [
+      "val-bypass-1",
+      {
+        "id": "val-bypass-1",
+        "type": "valve",
+        "valveType": "globe",
+        "label": "Bypass Valve",
+        "position": {
+          "x": 67,
+          "y": 80
+        },
+        "elevation": 6,
+        "diameter": 0.4,
+        "seatDiameter": 0.25,
+        "opening": 0,
+        "ports": [
+          {
+            "id": "val-bypass-1-in",
+            "position": {
+              "x": -0.2,
+              "y": 0
+            },
+            "direction": "in"
+          },
+          {
+            "id": "val-bypass-1-out",
+            "position": {
+              "x": 0.2,
+              "y": 0
+            },
+            "direction": "out"
+          }
+        ],
+        "fluid": {
+          "temperature": 463,
+          "pressure": 7.0,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0
+        },
+        "initialNcg": {
+          "He": 70
+        },
+        "pressureRating": 100,
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "rotation": 0,
+        "simNodeId": "val-bypass-1",
+        "simValveId": "val-bypass-1"
+      }
+    ],
+    [
+      "pipe-hot",
+      {
+        "id": "pipe-hot",
+        "type": "pipe",
+        "label": "Hot Duct: Core to Turbine",
+        "position": {
+          "x": 42,
+          "y": 80.5
+        },
+        "rotation": 0.31891770078480447,
+        "diameter": 1,
+        "thickness": 0.08333333333333333,
+        "length": 11.16,
+        "elevation": 11,
+        "endPosition": {
+          "x": 52.6,
+          "y": 84
+        },
+        "endElevation": 11,
+        "pressureRating": 100,
+        "ports": [
+          {
+            "id": "pipe-hot-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "pipe-hot-right",
+            "position": {
+              "x": 11.16,
+              "y": 0
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 1084.5274800730822,
+          "pressure": 6.849,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0,
+          "ncg": {
+            "N2": 0,
+            "O2": 0,
+            "H2": 0,
+            "He": 6657.817281489147,
+            "CO": 0,
+            "CO2": 0,
+            "Xe": 5.8761505177267915e-09,
+            "Ar": 0,
+            "FuelVapor": 0,
+            "HCl": 0
+          },
+          "volume": 8.765043503515523,
+          "gasVolume": 8.765043503515523,
+          "steamPressure": 6.849
+        },
+        "initialNcg": {
+          "H2": 0,
+          "He": 68.49398041087095,
+          "CO": 0,
+          "Xe": 6.04523857348163e-11
+        },
+        "material": "alloy-800h",
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "simNodeId": "pipe-hot"
+      }
+    ],
+    [
+      "pipe-exh",
+      {
+        "id": "pipe-exh",
+        "type": "pipe",
+        "label": "Turbine Exhaust to Recuperator",
+        "position": {
+          "x": 62,
+          "y": 85
+        },
+        "rotation": 0.05992815512120732,
+        "diameter": 1.5,
+        "thickness": 0.075,
+        "length": 11.94,
+        "elevation": 10.5,
+        "endPosition": {
+          "x": 72,
+          "y": 85.6
+        },
+        "endElevation": 17,
+        "pressureRating": 60,
+        "ports": [
+          {
+            "id": "pipe-exh-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "pipe-exh-right",
+            "position": {
+              "x": 11.94,
+              "y": 0
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 782.6943148168754,
+          "pressure": 2.711,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0,
+          "ncg": {
+            "N2": 0,
+            "O2": 0,
+            "H2": 0,
+            "He": 8789.542542167595,
+            "CO": 0,
+            "CO2": 0,
+            "Xe": 7.75587045771669e-09,
+            "Ar": 0,
+            "FuelVapor": 0,
+            "HCl": 0
+          },
+          "volume": 21.099721659672447,
+          "gasVolume": 21.099721659672447,
+          "steamPressure": 2.711
+        },
+        "initialNcg": {
+          "H2": 0,
+          "He": 27.10914208624107,
+          "CO": 0,
+          "Xe": 2.3921039488918632e-11
+        },
+        "material": "stainless-304",
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "simNodeId": "pipe-exh"
+      }
+    ],
+    [
+      "pipe-lp",
+      {
+        "id": "pipe-lp",
+        "type": "pipe",
+        "label": "Recuperator to Precooler",
+        "position": {
+          "x": 71.4,
+          "y": 82.6
+        },
+        "rotation": -2.7691942069130393,
+        "diameter": 1.2,
+        "thickness": 0.05999999999999999,
+        "length": 13.75,
+        "elevation": 5,
+        "endPosition": {
+          "x": 58.6,
+          "y": 77.6
+        },
+        "endElevation": 5.4,
+        "pressureRating": 60,
+        "ports": [
+          {
+            "id": "pipe-lp-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "pipe-lp-right",
+            "position": {
+              "x": 13.75,
+              "y": 0
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 487.1258362080598,
+          "pressure": 2.674,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0,
+          "ncg": {
+            "N2": 0,
+            "O2": 0,
+            "H2": 0,
+            "He": 10268.665691105829,
+            "CO": 0,
+            "CO2": 0,
+            "Xe": 9.058500915429862e-09,
+            "Ar": 0,
+            "FuelVapor": 0,
+            "HCl": 0
+          },
+          "volume": 15.550883635269477,
+          "gasVolume": 15.550883635269477,
+          "steamPressure": 2.674
+        },
+        "initialNcg": {
+          "H2": 0,
+          "He": 26.744479870098843,
+          "CO": 0,
+          "Xe": 2.35926363437679e-11
+        },
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "simNodeId": "pipe-lp"
+      }
+    ],
+    [
+      "pipe-suct",
+      {
+        "id": "pipe-suct",
+        "type": "pipe",
+        "label": "Precooler to Compressor",
+        "position": {
+          "x": 58.4,
+          "y": 75
+        },
+        "rotation": 0.12970253715591085,
+        "diameter": 1.1,
+        "thickness": 0.05500000000000001,
+        "length": 4.64,
+        "elevation": 2.4,
+        "endPosition": {
+          "x": 63,
+          "y": 75.6
+        },
+        "endElevation": 2.2,
+        "pressureRating": 60,
+        "ports": [
+          {
+            "id": "pipe-suct-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "pipe-suct-right",
+            "position": {
+              "x": 4.64,
+              "y": 0
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 301.9081501501511,
+          "pressure": 2.669,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0,
+          "ncg": {
+            "N2": 0,
+            "O2": 0,
+            "H2": 0,
+            "He": 4688.7684896311675,
+            "CO": 0,
+            "CO2": 0,
+            "Xe": 4.133422012810367e-09,
+            "Ar": 0,
+            "FuelVapor": 0,
+            "HCl": 0
+          },
+          "volume": 4.409539448578634,
+          "gasVolume": 4.409539448578634,
+          "steamPressure": 2.669
+        },
+        "initialNcg": {
+          "H2": 0,
+          "He": 26.691589864685714,
+          "CO": 0,
+          "Xe": 2.3530188224813955e-11
+        },
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "simNodeId": "pipe-suct"
+      }
+    ],
+    [
+      "pipe-hp",
+      {
+        "id": "pipe-hp",
+        "type": "pipe",
+        "label": "Compressor to Recuperator",
+        "position": {
+          "x": 65,
+          "y": 76.4
+        },
+        "rotation": 0.7150916992788238,
+        "diameter": 0.9,
+        "thickness": 0.075,
+        "length": 10.11,
+        "elevation": 2.5,
+        "endPosition": {
+          "x": 72.6,
+          "y": 83
+        },
+        "endElevation": 1.6,
+        "pressureRating": 100,
+        "ports": [
+          {
+            "id": "pipe-hp-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "pipe-hp-right",
+            "position": {
+              "x": 10.11,
+              "y": 0
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 464.93219482280244,
+          "pressure": 7.034,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0,
+          "ncg": {
+            "N2": 0,
+            "O2": 0,
+            "H2": 0,
+            "He": 13830.341206180776,
+            "CO": 0,
+            "CO2": 0,
+            "Xe": 1.2190435129797636e-08,
+            "Ar": 0,
+            "FuelVapor": 0,
+            "HCl": 0
+          },
+          "volume": 7.600685064792918,
+          "gasVolume": 7.600685064792918,
+          "steamPressure": 7.034
+        },
+        "initialNcg": {
+          "H2": 0,
+          "He": 70.34023672878133,
+          "CO": 0,
+          "Xe": 6.199977860803689e-11
+        },
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "simNodeId": "pipe-hp"
+      }
+    ],
+    [
+      "pipe-cold",
+      {
+        "id": "pipe-cold",
+        "type": "pipe",
+        "label": "Recuperator to Reactor Vessel",
+        "position": {
+          "x": 73,
+          "y": 86
+        },
+        "rotation": -3.0432269319574243,
+        "diameter": 0.9,
+        "thickness": 0.075,
+        "length": 33.2,
+        "elevation": 20,
+        "endPosition": {
+          "x": 42.6,
+          "y": 83
+        },
+        "endElevation": 7,
+        "pressureRating": 100,
+        "ports": [
+          {
+            "id": "pipe-cold-left",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "direction": "both"
+          },
+          {
+            "id": "pipe-cold-right",
+            "position": {
+              "x": 33.2,
+              "y": 0
+            },
+            "direction": "both"
+          }
+        ],
+        "fluid": {
+          "temperature": 760.2996828390878,
+          "pressure": 7.005,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0,
+          "ncg": {
+            "N2": 0,
+            "O2": 0,
+            "H2": 0,
+            "He": 23405.11871718086,
+            "CO": 0,
+            "CO2": 0,
+            "Xe": 2.062031243397429e-08,
+            "Ar": 0,
+            "FuelVapor": 0,
+            "HCl": 0
+          },
+          "volume": 21.12092741008418,
+          "gasVolume": 21.12092741008418,
+          "steamPressure": 7.005
+        },
+        "initialNcg": {
+          "H2": 0,
+          "He": 70.05138431904014,
+          "CO": 0,
+          "Xe": 6.171647529523842e-11
+        },
+        "material": "stainless-304",
+        "containedBy": "bui-1",
+        "nqa1": true,
+        "simNodeId": "pipe-cold"
+      }
+    ],
+    [
+      "bui-ctl",
+      {
+        "id": "bui-ctl",
+        "type": "building",
+        "label": "Control Building",
+        "position": {
+          "x": 88,
+          "y": 66
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "shape": "rectangle",
+        "width": 12.5,
+        "length": 9,
+        "height": 5,
+        "wallThickness": 0.6,
+        "steelFraction": 0.05,
+        "pressureRating": 2.8438,
+        "fillLevel": 0,
+        "ports": [],
+        "fluid": {
+          "temperature": 292.9999510524679,
+          "pressure": 101324.94009266725,
+          "phase": "vapor",
+          "quality": 1,
+          "flowRate": 0,
+          "ncg": {
+            "N2": 18010.064856100063,
+            "O2": 4848.863613202552,
+            "H2": 0,
+            "He": 0,
+            "CO": 0,
+            "CO2": 0,
+            "Xe": 0,
+            "Ar": 207.8084414200731,
+            "FuelVapor": 0,
+            "HCl": 0
+          },
+          "volume": 562.5,
+          "gasVolume": 562.5,
+          "steamPressure": 1424.9991232944303
+        },
+        "initialNcg": {
+          "N2": 0.7799995391383698,
+          "O2": 0.20999987583952473,
+          "Ar": 0.00899999471583354
+        },
+        "nqa1": true,
+        "simNodeId": "bui-ctl"
+      }
+    ],
+    [
+      "ctl-rods-1",
+      {
+        "id": "ctl-rods-1",
+        "type": "controller",
+        "controllerType": "pid",
+        "label": "Rod Control (Core Outlet T)",
+        "position": {
+          "x": 88,
+          "y": 66
+        },
+        "rotation": 0,
+        "elevation": 0,
+        "width": 2.5,
+        "height": 2.5,
+        "ports": [],
+        "pid": {
+          "sensor": {
+            "kind": "node-temperature",
+            "targetId": "cb-1"
+          },
+          "setpoint": 1085,
+          "actuator": {
+            "kind": "control-rods",
+            "targetId": "",
+            "min": 0,
+            "max": 1,
+            "rateLimit": 0.001
+          }
+        },
+        "containedBy": "bui-ctl",
+        "powerSupplyId": "bus-dc-1"
+      }
+    ],
+    [
+      "sy-1",
+      {
+        "rotation": 0,
+        "elevation": 0,
+        "ports": [],
+        "width": 14,
+        "height": 11,
+        "id": "sy-1",
+        "type": "switchyard",
+        "label": "Switchyard",
+        "position": {
+          "x": 100,
+          "y": 92
+        },
+        "transmissionVoltage": 230,
+        "offsiteLines": 2,
+        "transformerRating": 150,
+        "reliabilityClass": "standard",
+        "connectedGeneratorId": "gt-1",
+        "offsiteAvailable": true
+      }
+    ],
+    [
+      "xfmr-1",
+      {
+        "rotation": 0,
+        "elevation": 0,
+        "ports": [],
+        "width": 2,
+        "height": 2,
+        "id": "xfmr-1",
+        "type": "transformer",
+        "label": "Station Transformer",
+        "position": {
+          "x": 88,
+          "y": 80
+        },
+        "ratingMVA": 3,
+        "primaryVoltage": 230000,
+        "secondaryVoltage": 480,
+        "powerSupplyId": "sy-1"
+      }
+    ],
+    [
+      "bus-1",
+      {
+        "rotation": 0,
+        "elevation": 0,
+        "ports": [],
+        "width": 2,
+        "height": 2,
+        "id": "bus-1",
+        "type": "bus",
+        "label": "480 V Bus",
+        "position": {
+          "x": 88,
+          "y": 75
+        },
+        "voltage": 480,
+        "dc": false,
+        "powerSupplyId": "xfmr-1"
+      }
+    ],
+    [
+      "xfmr-2",
+      {
+        "rotation": 0,
+        "elevation": 0,
+        "ports": [],
+        "width": 2,
+        "height": 2,
+        "id": "xfmr-2",
+        "type": "transformer",
+        "label": "Cooling Water Transformer",
+        "position": {
+          "x": 84,
+          "y": 80
+        },
+        "ratingMVA": 3,
+        "primaryVoltage": 230000,
+        "secondaryVoltage": 4160,
+        "powerSupplyId": "sy-1"
+      }
+    ],
+    [
+      "bus-2",
+      {
+        "rotation": 0,
+        "elevation": 0,
+        "ports": [],
+        "width": 2,
+        "height": 2,
+        "id": "bus-2",
+        "type": "bus",
+        "label": "4.16 kV Bus",
+        "position": {
+          "x": 84,
+          "y": 75
+        },
+        "voltage": 4160,
+        "dc": false,
+        "powerSupplyId": "xfmr-2"
+      }
+    ],
+    [
+      "bat-1",
+      {
+        "rotation": 0,
+        "elevation": 0,
+        "ports": [],
+        "width": 2,
+        "height": 2,
+        "id": "bat-1",
+        "type": "battery",
+        "label": "Station Battery",
+        "position": {
+          "x": 92,
+          "y": 75
+        },
+        "voltage": 125,
+        "capacityKWh": 250,
+        "dischargeKW": 100,
+        "chargerKW": 50,
+        "chargeFraction": 1,
+        "powerSupplyId": "bus-1"
+      }
+    ],
+    [
+      "bus-dc-1",
+      {
+        "rotation": 0,
+        "elevation": 0,
+        "ports": [],
+        "width": 2,
+        "height": 2,
+        "id": "bus-dc-1",
+        "type": "bus",
+        "label": "125 V DC Bus",
+        "position": {
+          "x": 92,
+          "y": 71
+        },
+        "voltage": 125,
+        "dc": true,
+        "powerSupplyId": "bat-1"
+      }
+    ]
+  ],
+  "connections": [
+    {
+      "fromComponentId": "rv-1",
+      "fromPortId": "rv-1-core-in",
+      "toComponentId": "cb-1",
+      "toPortId": "cb-1-inlet",
+      "fromElevation": 0.5,
+      "toElevation": 0,
+      "resistanceCoeff": 3,
+      "initialFlowRate": 137.5,
+      "initialFlowPhase": "vapor",
+      "flowArea": 7.5,
+      "length": 1
+    },
+    {
+      "fromComponentId": "cb-1",
+      "fromPortId": "cb-1-outlet",
+      "toComponentId": "pipe-hot",
+      "toPortId": "pipe-hot-left",
+      "fromElevation": 10,
+      "toElevation": 0.5,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 137.5,
+      "initialFlowPhase": "vapor",
+      "length": 6.1
+    },
+    {
+      "fromComponentId": "pipe-hot",
+      "fromPortId": "pipe-hot-right",
+      "toComponentId": "gt-1",
+      "toPortId": "gt-1-inlet",
+      "fromElevation": 0.5,
+      "toElevation": 0,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 137.5,
+      "initialFlowPhase": "vapor",
+      "length": 6.0
+    },
+    {
+      "fromComponentId": "gt-1",
+      "fromPortId": "gt-1-outlet",
+      "toComponentId": "pipe-exh",
+      "toPortId": "pipe-exh-left",
+      "fromElevation": 0,
+      "toElevation": 0.75,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 137.5,
+      "initialFlowPhase": "vapor",
+      "length": 7.5
+    },
+    {
+      "fromComponentId": "pipe-exh",
+      "fromPortId": "pipe-exh-right",
+      "toComponentId": "hx-1",
+      "toPortId": "hx-1-shell-2",
+      "fromElevation": 0.75,
+      "toElevation": 14.2,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 137.5,
+      "initialFlowPhase": "vapor",
+      "length": 8.1
+    },
+    {
+      "fromComponentId": "hx-1",
+      "fromPortId": "hx-1-shell-1",
+      "toComponentId": "pipe-lp",
+      "toPortId": "pipe-lp-left",
+      "fromElevation": 1.2,
+      "toElevation": 0.6,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 137.5,
+      "initialFlowPhase": "vapor",
+      "length": 7.3
+    },
+    {
+      "fromComponentId": "pipe-lp",
+      "fromPortId": "pipe-lp-right",
+      "toComponentId": "cooler-1",
+      "toPortId": "cooler-1-inlet",
+      "fromElevation": 0.6,
+      "toElevation": 4.5,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 137.5,
+      "initialFlowPhase": "vapor",
+      "length": 11.5
+    },
+    {
+      "fromComponentId": "cooler-1",
+      "fromPortId": "cooler-1-outlet",
+      "toComponentId": "pipe-suct",
+      "toPortId": "pipe-suct-left",
+      "fromElevation": 1.5,
+      "toElevation": 0.55,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 137.5,
+      "initialFlowPhase": "vapor",
+      "length": 2.8
+    },
+    {
+      "fromComponentId": "pipe-suct",
+      "fromPortId": "pipe-suct-right",
+      "toComponentId": "comp-1",
+      "toPortId": "comp-1-inlet",
+      "fromElevation": 0.55,
+      "toElevation": 0,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 137.5,
+      "initialFlowPhase": "vapor",
+      "length": 3.4
+    },
+    {
+      "fromComponentId": "comp-1",
+      "fromPortId": "comp-1-outlet",
+      "toComponentId": "pipe-hp",
+      "toPortId": "pipe-hp-left",
+      "fromElevation": 0,
+      "toElevation": 0.45,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 137.5,
+      "initialFlowPhase": "vapor",
+      "length": 5.4
+    },
+    {
+      "fromComponentId": "pipe-hp",
+      "fromPortId": "pipe-hp-right",
+      "toComponentId": "hx-1",
+      "toPortId": "hx-1-tube-bottom",
+      "fromElevation": 0.45,
+      "toElevation": 0.1,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 137.5,
+      "initialFlowPhase": "vapor",
+      "length": 5.3
+    },
+    {
+      "fromComponentId": "hx-1",
+      "fromPortId": "hx-1-tube-top",
+      "toComponentId": "pipe-cold",
+      "toPortId": "pipe-cold-left",
+      "fromElevation": 15.4,
+      "toElevation": 0.45,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 137.5,
+      "initialFlowPhase": "vapor"
+    },
+    {
+      "fromComponentId": "pipe-cold",
+      "fromPortId": "pipe-cold-right",
+      "toComponentId": "rv-1",
+      "toPortId": "rv-1-cold-leg",
+      "fromElevation": 0.45,
+      "toElevation": 6,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 137.5,
+      "initialFlowPhase": "vapor",
+      "length": 17.2
+    },
+    {
+      "fromComponentId": "pipe-hp",
+      "fromPortId": "pipe-hp-right",
+      "toComponentId": "val-bypass-1",
+      "toPortId": "val-bypass-1-in",
+      "fromElevation": 0.45,
+      "toElevation": 0,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 0,
+      "initialFlowPhase": "vapor",
+      "flowArea": 0.1257,
+      "length": 8
+    },
+    {
+      "fromComponentId": "val-bypass-1",
+      "fromPortId": "val-bypass-1-out",
+      "toComponentId": "pipe-lp",
+      "toPortId": "pipe-lp-right",
+      "fromElevation": 0,
+      "toElevation": 0.6,
+      "resistanceCoeff": 1,
+      "initialFlowRate": 0,
+      "initialFlowPhase": "vapor",
+      "flowArea": 0.1257,
+      "length": 9
+    }
+  ],
+  "electrical": {
+    "enabled": true
+  }
+}
