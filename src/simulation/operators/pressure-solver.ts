@@ -71,6 +71,7 @@ import {
 } from '../types';
 import { softenedStiffness } from '../water-properties';
 import { COOLANTS, coolantOf, requireSameCoolant, requireWater } from '../coolant';
+import { arrival, crossing, type Arrival } from '../crossing';
 import {
   type GasComposition,
   totalMass as ncgTotalMass,
@@ -904,6 +905,7 @@ export class PressureSolver {
       const toNode = state.flowNodes.get(conn.toNodeId);
       // (Filters keep part of what goes through them, which this solve has no term for)
       conn.implicitAdvection = !!fromNode && !!toNode && !conn.exhaust?.filter &&
+        crossing(fromNode, toNode) === 'none' &&
         (fromNode.isBoundary || eligibleNode(fromNode)) &&
         (toNode.isBoundary || eligibleNode(toNode)) &&
         !(fromNode.isBoundary && toNode.isBoundary);
@@ -1424,6 +1426,22 @@ export class PressureSolver {
     // condenses a little of the water. (Billed at the node's, which for a puddle
     // in 24 m3 of air is 5 MJ/kg of water, a change of 1 kg/s in the air through
     // a fan casing put its pressure out by kPa.)
+    // Through an opening between unlike liquids something else arrives than
+    // what left (crossing.ts): none of the salt that runs out into a room, and
+    // all of the water that runs into salt, as gas.
+    const unlike = new Set<FlowConnection>();
+    for (const conn of state.flowConnections) {
+      const a = state.flowNodes.get(conn.fromNodeId), b = state.flowNodes.get(conn.toNodeId);
+      if (a && b && crossing(a, b) !== 'none') unlike.add(conn);
+    }
+    const arrives = (f: { hDonor: number; donorIsFrom: boolean; gas: FlowGas; conn?: FlowConnection; line?: FlowConnection }): Arrival<FlowGas> => {
+      const conn = f.conn ?? f.line;
+      if (!conn || !unlike.has(conn)) return { share: 1, h: f.hDonor, gas: f.gas };
+      const from = state.flowNodes.get(conn.fromNodeId)!, to = state.flowNodes.get(conn.toNodeId)!;
+      return f.donorIsFrom ? arrival(from, to, f.hDonor, f.gas, `Flow through '${conn.id}'`)
+        : arrival(to, from, f.hDonor, f.gas, `Flow through '${conn.id}'`);
+    };
+
     const hArrive = (i: number, hDonor: number, g: FlowGas): number => {
       const dry = hDryAbove[i];
       if (dry === dry) {
@@ -1577,7 +1595,7 @@ export class PressureSolver {
           const donorIsFrom = h.upstreamNode === fromNode;
           const gas = flowGas(conn, h);
           fixedFlows.push({ flow: mNew, hDonor, donorIsFrom, iFrom, iTo, gas, conn, donor: h.upstreamNode });
-          if (corrector) banked.push({ flow: w1, hDonor, donorIsFrom, iFrom, iTo, gas });
+          if (corrector) banked.push({ flow: w1, hDonor, donorIsFrom, iFrom, iTo, gas, line: conn });
         }
         continue;
       }
@@ -1670,7 +1688,7 @@ export class PressureSolver {
       header?.lines.push(entry);
       if (corrector && (iFrom >= 0 || iTo >= 0)) {
         banked.push({
-          flow: conn.massFlowRate, hDonor,
+          line: conn, flow: conn.massFlowRate, hDonor,
           donorIsFrom: h.upstreamNode === fromNode, iFrom, iTo, gas,
         });
       }
@@ -1854,12 +1872,12 @@ export class PressureSolver {
         const { wVapor } = f.draw ?? drawAtEnd(node, conn, atFrom, Math.abs(f.pricedAt ?? f.flow!), undefined, false);
         return { weight: (1 - wVapor) * ownWeight(lower) + wVapor * ratio * ownWeight(upper), late: 0 };
       }
-      const above = arrivesAbove(node, conn, atFrom);
+      const above = arrivesAbove(node, conn, atFrom), a = arrives(f);
       let weight = 0, late = 0;
       for (const [j, share] of [[lower, 1 - above], [upper, above * ratio]]) {
         if (!(share > 0)) continue;
-        weight += share * rowWeight(j, f.hDonor, f.gas, false);
-        if (useEnergy) late += share * (f.hDonor - hArrive(j, f.hDonor, f.gas)) * beta[j] * c[j] * dt;
+        weight += a.share * share * rowWeight(j, a.h, a.gas, false);
+        if (useEnergy) late += a.share * share * (a.h - hArrive(j, a.h, a.gas)) * beta[j] * c[j] * dt;
       }
       return { weight, late };
     };
@@ -1918,7 +1936,7 @@ export class PressureSolver {
       const transport = new Float64Array(n);
       const moved = new Float64Array(n);
       const addTransport = (
-        flow: number, hDonor: number, donorIsFrom: boolean, iFrom: number, iTo: number, gas: FlowGas,
+        flow: number, hDonor: number, donorIsFrom: boolean, iFrom: number, iTo: number,
         [slopeFrom, slopeTo]: [number, number], line: Line,
       ): void => {
         // (A vessel of two regions: each region's own, see below)
@@ -1932,17 +1950,18 @@ export class PressureSolver {
         if (layered.has(iTo)) iTo = -1;
         // Signed flow: positive = from->to. The donor side loses fluid at
         // the donor enthalpy; the receiving side gains at hArrive.
-        if (iFrom >= 0) moved[iFrom] -= flow * hDonor;
-        if (iTo >= 0) moved[iTo] += flow * hDonor;
+        const a = arrives(line);
+        if (iFrom >= 0) moved[iFrom] -= donorIsFrom ? flow * hDonor : flow * a.share * a.h;
+        if (iTo >= 0) moved[iTo] += donorIsFrom ? flow * a.share * a.h : flow * hDonor;
         if (iFrom >= 0) {
-          transport[iFrom] -= flow * ((donorIsFrom ? hDonor : hArrive(iFrom, hDonor, gas)) - slopeFrom);
+          transport[iFrom] -= flow * ((donorIsFrom ? hDonor : a.share * hArrive(iFrom, a.h, a.gas)) - slopeFrom);
         }
         if (iTo >= 0) {
-          transport[iTo] += flow * ((donorIsFrom ? hArrive(iTo, hDonor, gas) : hDonor) + slopeTo);
+          transport[iTo] += flow * ((donorIsFrom ? a.share * hArrive(iTo, a.h, a.gas) : hDonor) + slopeTo);
         }
       };
-      for (const f of fixedFlows) addTransport(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo, f.gas, slopeOf(f.conn), f);
-      for (const e of entries) addTransport(e.m0, e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, e.gas, slopeOf(e.conn), e);
+      for (const f of fixedFlows) addTransport(f.flow, f.hDonor, f.donorIsFrom, f.iFrom, f.iTo, slopeOf(f.conn), f);
+      for (const e of entries) addTransport(e.m0, e.hDonor, e.donorIsFrom, e.iFrom, e.iTo, slopeOf(e.conn), e);
       for (let i = 0; i < n; i++) {
         const last = lastEnergyRates.get(nodeList[i].id);
         if (last === undefined) continue;
@@ -1991,11 +2010,13 @@ export class PressureSolver {
     const weightsOf = (f: {
       hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection;
     } & Line): [number, number] => {
-      const [slopeFrom, slopeTo] = slopeOf(f.conn);
+      const [slopeFrom, slopeTo] = slopeOf(f.conn), a = arrives(f);
+      const row = (i: number, isDonor: boolean): number =>
+        isDonor ? rowWeight(i, f.hDonor, f.gas, true) : a.share * rowWeight(i, a.h, a.gas, false);
       return [
-        (layered.has(f.iFrom) ? layeredWeight(f.iFrom, f, true).weight : rowWeight(f.iFrom, f.hDonor, f.gas, f.donorIsFrom))
+        (layered.has(f.iFrom) ? layeredWeight(f.iFrom, f, true).weight : row(f.iFrom, f.donorIsFrom))
           - (slopeFrom === 0 || f.iFrom < 0 ? 0 : slopeFrom * beta[f.iFrom] * c[f.iFrom] * dt),
-        (layered.has(f.iTo) ? layeredWeight(f.iTo, f, false).weight : rowWeight(f.iTo, f.hDonor, f.gas, !f.donorIsFrom))
+        (layered.has(f.iTo) ? layeredWeight(f.iTo, f, false).weight : row(f.iTo, !f.donorIsFrom))
           + (slopeTo === 0 || f.iTo < 0 ? 0 : slopeTo * beta[f.iTo] * c[f.iTo] * dt),
       ];
     };
@@ -2652,19 +2673,21 @@ export class PressureSolver {
       const out: OutLine[][] = nodeList.map(() => []);
       const arrivals: { from: number; to: number; more: number }[] = [];
       const book = (
-        flow: number, f: { hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection },
+        flow: number, f: { hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection; line?: FlowConnection },
         donor: FlowNode | undefined,
       ): void => {
         const [slopeFrom, slopeTo] = slopeOf(f.conn);
-        const hFrom = (f.donorIsFrom ? f.hDonor : hArrive(f.iFrom, f.hDonor, f.gas)) - slopeFrom;
-        const hTo = (f.donorIsFrom ? hArrive(f.iTo, f.hDonor, f.gas) : f.hDonor) + slopeTo;
-        for (const [i, into, h] of [[f.iFrom, -flow, hFrom], [f.iTo, flow, hTo]]) {
+        const a = arrives(f), came = f.conn ?? f.line;
+        const hFrom = (f.donorIsFrom ? f.hDonor : hArrive(f.iFrom, a.h, a.gas)) - slopeFrom;
+        const hTo = (f.donorIsFrom ? hArrive(f.iTo, a.h, a.gas) : f.hDonor) + slopeTo;
+        for (const [i, into, h, isDonor] of [[f.iFrom, -flow, hFrom, f.donorIsFrom], [f.iTo, flow, hTo, !f.donorIsFrom]] as const) {
           if (i < 0) continue;
-          net[i].dMass += into * (1 - f.gas.y);
-          net[i].dEnergy += into * h;
-          const ncg = donor?.fluid.ncg;
-          if (!(f.gas.y > 0) || !ncg) continue;
-          addGasFlow(net[i].dNcg ??= {}, ncg, into * f.gas.y);
+          const kg = isDonor ? into : into * a.share, y = isDonor ? f.gas.y : a.gas.y;
+          net[i].dMass += kg * (1 - y);
+          net[i].dEnergy += kg * h;
+          const ncg = !isDonor && came && unlike.has(came) ? a.of : donor?.fluid.ncg;
+          if (!(y > 0) || !ncg) continue;
+          addGasFlow(net[i].dNcg ??= {}, ncg, kg * y);
         }
       };
       for (const f of fixedFlows) book(f.flow, f, f.donor);
@@ -2683,7 +2706,7 @@ export class PressureSolver {
         const more = line.flow * (e.gas.y - outGasShare(nodeList[i], line));
         net[i].dMass -= more;
         addGasFlow(net[i].dNcg ??= {}, nodeList[i].fluid.ncg, more);
-        if (to >= 0) arrivals.push({ from: i, to, more: line.flow * (hArrive(to, e.hDonor, e.gas) - hArrive(to, present, e.gas)) });
+        if (to >= 0 && !unlike.has(conn)) arrivals.push({ from: i, to, more: line.flow * (hArrive(to, e.hDonor, e.gas) - hArrive(to, present, e.gas)) });
       }
       // Priced halfway, it arrives as much below that at the start of the step as
       // above it at the end - unless the donor is flushed: the integrator has
@@ -2747,10 +2770,24 @@ export class PressureSolver {
       const gasCv = new Float64Array(n);
       const arriving = (i: number, hDon: number, g: FlowGas): number => useEnergy ? hArrive(i, hDon, g) : hB[i];
       const add = (
-        flow: number, { hDonor, donorIsFrom, iFrom, iTo, gas: g, conn }: {
-          hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection;
+        flow: number, { hDonor, donorIsFrom, iFrom, iTo, gas: g, conn, line }: {
+          hDonor: number; donorIsFrom: boolean; iFrom: number; iTo: number; gas: FlowGas; conn?: FlowConnection; line?: FlowConnection;
         },
       ): void => {
+        const way = conn ?? line;
+        if (way && unlike.has(way)) {
+          const a = arrives({ hDonor, donorIsFrom, gas: g, conn: way });
+          for (const [i, into, came] of [[iFrom, -flow, !donorIsFrom], [iTo, flow, donorIsFrom]] as const) {
+            if (i < 0) continue;
+            const kg = came ? into * a.share : into, of = came ? a.gas : g;
+            mass[i] += kg;
+            gas[i] += kg * of.y;
+            moles[i] += kg * of.y * of.molPerKg;
+            gasCv[i] += kg * of.y * of.molPerKg * of.cv;
+            heat[i] += kg * ((came ? arriving(i, a.h, of) : hDonor) - hB[i]);
+          }
+          return;
+        }
         const [slopeFrom, slopeTo] = slopeOf(conn);
         if (iFrom >= 0) {
           mass[iFrom] -= flow;
@@ -3013,6 +3050,16 @@ export class PressureSolver {
               const donor = state.flowNodes.get(e.donorIsFrom ? e.conn.fromNodeId : e.conn.toNodeId)!.fluid;
               const held = donor.mass + (donor.ncg ? ncgTotalMass(donor.ncg) : 0);
               const wet = held > 0 ? flow * donor.mass / held : 0;
+              if (unlike.has(e.conn)) {
+                const a = arrives(e), came = a.share * flow;
+                for (const [i, sign, isDonor] of [[e.iFrom, -1, e.donorIsFrom], [e.iTo, 1, !e.donorIsFrom]] as const) {
+                  if (i < 0) continue;
+                  mass[i] += sign * (isDonor ? flow : came);
+                  water[i] += sign * (isDonor ? wet : came * (1 - a.gas.y));
+                  energy[i] += sign * (isDonor ? flow * e.hDonor : came * a.h);
+                }
+                continue;
+              }
               if (e.iFrom >= 0) { mass[e.iFrom] -= flow; water[e.iFrom] -= wet; energy[e.iFrom] -= flow * e.hDonor; }
               if (e.iTo >= 0) { mass[e.iTo] += flow; water[e.iTo] += wet; energy[e.iTo] += flow * e.hDonor; }
             }

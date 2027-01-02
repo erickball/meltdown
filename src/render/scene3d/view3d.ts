@@ -116,6 +116,8 @@ import { PebbleSpillView } from './pebble-spill';
 import { SlabDebrisView } from './slab-debris';
 import type { PlacedSlab } from '../slab-break';
 import type { PebbleSpill3D } from './pebble-marks';
+import { SpillPools } from './spill-pools';
+import type { SpillMark } from '../spill-marks';
 import type { CylinderShape } from './pebble-levels';
 import { Flames } from './flames';
 import { GroundStream } from './stream';
@@ -1560,6 +1562,7 @@ export class View3D {
   private readonly puddles = new Map<number, { mesh: THREE.Mesh; lows: number[] }>();
   /** The breaks, by the node that burst. */
   private readonly breaks = new Map<string, BreakSpray>();
+  private readonly pools = new SpillPools();
   private readonly pebbles = new PebbleSpillView(h => {
     const mat = new THREE.MeshStandardMaterial({ roughness: MATERIAL_LOOKS.fuel.roughness, metalness: MATERIAL_LOOKS.fuel.metalness });
     const spec: Fill3D = { kind: 'pebbles', pitch: h.pitch, diameter: h.diameter };
@@ -1722,7 +1725,7 @@ export class View3D {
     });
     this.scene.environmentIntensity = SKY_INTENSITY;
     this.scene.fog = new THREE.Fog(SKY_HORIZON, 100, 1000);
-    this.scene.add(this.modelGroup, this.gauges.group, this.pebbles.group, this.rubble.group);
+    this.scene.add(this.modelGroup, this.gauges.group, this.pebbles.group, this.pools.group, this.rubble.group);
 
     this.controlsIdleState = (this.controls as unknown as { state: number }).state;
 
@@ -1908,6 +1911,11 @@ export class View3D {
   /** Fuel pebbles falling out of the breaks and the heaps they lie in (pebble-marks.ts), once a frame. */
   setPebbleSpill(spill: PebbleSpill3D): void {
     this.pebbles.update(spill, this.waterClock.uWaterTime.value);
+  }
+
+  /** Salt and metal lying on floors (../spill-marks.ts), once a frame. */
+  setSpills(marks: SpillMark[], breaks: BreakMark3D[]): void {
+    this.pools.update(marks, breaks);
   }
 
   /** The pieces and dust of floor slabs that gave way (slab-break.ts), once a frame. */
@@ -2406,6 +2414,7 @@ export class View3D {
     this.dropKeys();
     this.controls.dispose();
     this.setBreaks([]);
+    this.pools.clear();
     this.pebbles.clear();
     this.freeRetired();
     this.rubble.clear()();

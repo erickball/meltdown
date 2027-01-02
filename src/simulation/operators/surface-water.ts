@@ -26,6 +26,7 @@ import { RateOperator, ConstraintOperator, StateRates, createZeroRates } from '.
 import { cloneSimulationState } from '../solver';
 import { TerrainModel, cellAt, surfaceAtVolume, volumeAtSurface, wettedArea, DEFAULT_INFILTRATION } from '../terrain';
 import { drawAtEnd, nodeLiquidDensity } from './connection-hydraulics';
+import { coolantOf, WATER } from '../coolant';
 
 /** A water body's surface: a level, or a ramp from one level to another over a scenario event. */
 export interface WaterBodyState {
@@ -119,6 +120,7 @@ export function groundDischarges(state: SimulationState): GroundDischarge[] {
       source = to; mdot = -conn.massFlowRate;
     }
     if (!source || !source.position || mdot <= 0) continue;
+    if (coolantOf(source) !== WATER) continue;   // lies where it fell (spill-bed.ts)
     // Mass share of the draw that is liquid (vapor rises away)
     const draw = drawAtEnd(source, conn, source === from, conn.massFlowRate, undefined, false);
     const liquidShare = draw.wLiquid + draw.wMixture * (1 - Math.max(0, Math.min(1, source.fluid.quality ?? 0)));

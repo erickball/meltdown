@@ -11,6 +11,7 @@ import type { SimulationState } from '../../simulation';
 import { terrainHeightAt } from '../../simulation/terrain';
 import { nodeLiquidLevelFraction } from '../../simulation/operators/control-system';
 import { breakDischarge, type BreakDischarge } from '../break-fx';
+import type { RGB } from '../colors';
 import type { Part3D, Scene3DModel, Vec3 } from './types';
 
 export interface BreakMark3D {
@@ -30,6 +31,8 @@ export interface BreakMark3D {
   speed: number;
   area: number;
   liquid: boolean;
+  /** Of a liquid that is not water. */
+  color?: RGB;
   seed: number;
   /** The space it comes out into; absent in the open. */
   room?: SprayRoom3D;
@@ -177,7 +180,7 @@ export function breakMarks3D(plant: PlantState, sim: SimulationState | null, mod
       ? room.bottom + (node ? nodeLiquidLevelFraction(node) : 0) * (room.top - room.bottom)
       : Math.max(floor, puddleAt(below) ?? -Infinity));
     marks.push({ id: bs.nodeId, foot: { x, y, z: z(o.lo) }, out, top: z(o.hi), wet: z(o.wet), land, floor,
-      flow: d.flow, speed: d.speed, area: d.area, liquid: d.liquid, seed: bs.breakSizeSeed, ...(room ? { room } : {}) });
+      flow: d.flow, speed: d.speed, area: d.area, liquid: d.liquid, color: d.color, seed: bs.breakSizeSeed, ...(room ? { room } : {}) });
   }
   return marks;
 }

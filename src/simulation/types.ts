@@ -500,6 +500,8 @@ export interface PhaseTraffic {
 }
 
 export interface FlowNode {
+  /** It has been said that water is running into the liquid here (liquid-limits.ts). */
+  saidWaterIn?: boolean;
   /** It has been said that the liquid here is too hot to last (liquid-limits.ts). */
   saidBreaksDown?: boolean;
   /** How far into freezing it has been said to be: begun, or set (liquid-limits.ts). */
@@ -1137,6 +1139,17 @@ export interface PoolEnclosure {
   rubble?: number;
 }
 
+/** One liquid lying on the floor of one node: kg, and J on that liquid's own
+ *  scale. Everything else about it follows (spillState). */
+export interface SpillBed {
+  nodeId: string;
+  coolant: string;
+  mass: number;
+  energy: number;
+  /** It has been said that it is there (liquid-limits.ts). */
+  said?: boolean;
+}
+
 export interface ConvectionConnection {
   id: string;
   thermalNodeId: string;            // Solid node
@@ -1733,6 +1746,9 @@ export interface SimulationState {
   // the water standing on it (see operators/surface-water.ts)
   terrain?: TerrainModel;
   surfaceWater?: SurfaceWaterState;
+
+  /** Salt and metal lying on floors, by bed (operators/spill-bed.ts). */
+  spills?: Map<string, SpillBed>;
   // The plant's electrical network, when the plant turns the electrical model
   // on (PlantState.electrical). Absent = every load is powered, which is what
   // every plant was before the model existed. See simulation/electrical.ts.

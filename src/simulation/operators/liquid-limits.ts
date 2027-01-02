@@ -2,8 +2,12 @@
  * Says so, once, when a liquid is hotter than it lasts (Coolant.breaksDown;
  * what it turns into is not modelled, and the run goes on as if it held), and
  * as it freezes: when some of it has, and when there is too much for it to run.
+ * And once, when it first lies on a floor, and when water first runs into it.
  */
-import { coolantOf } from '../coolant';
+import { coolantById, coolantOf } from '../coolant';
+import { crossing } from '../crossing';
+import { M_H2O_KG_PER_MOL } from '../gas-properties';
+import { spillState } from './spill-bed';
 import type { ConstraintOperator } from '../rk45-solver';
 import { filledShare } from './connection-hydraulics';
 import { cloneSimulationState } from '../solver';
@@ -52,6 +56,24 @@ export class LiquidLimitsOperator implements ConstraintOperator {
           `Above about ${(limit.above - 273.15).toFixed(0)} °C ${limit.how}. That is not modelled: the run carries on as if it held.`);
         for (const other of next.flowNodes.values()) if (other.fluid.coolant === liquid.id) other.saidBreaksDown = true;
       }
+    }
+    for (const c of state.flowConnections) {
+      if (!(Math.abs(c.massFlowRate) > 0.01)) continue;
+      const [from, into] = c.massFlowRate > 0 ? [c.fromNodeId, c.toNodeId] : [c.toNodeId, c.fromNodeId];
+      const a = state.flowNodes.get(from)!, b = state.flowNodes.get(into)!;
+      // (Not the damp of a room's air)
+      if (b.saidWaterIn || crossing(a, b) !== 'water-in' || !((b.fluid.ncg?.H2O ?? 0) * M_H2O_KG_PER_MOL > 0.5)) continue;
+      next ??= cloneSimulationState(state);
+      next.flowNodes.get(into)!.saidWaterIn = true;
+      say(`${b.label ?? into}: water from ${a.label ?? from} is running into the ${coolantOf(b).name}, and boils there at once.`);
+    }
+    for (const [id, bed] of state.spills ?? []) {
+      if (bed.said || !(bed.mass > 1)) continue;
+      next ??= cloneSimulationState(state);
+      next.spills!.get(id)!.said = true;
+      const room = state.flowNodes.get(bed.nodeId)!, name = coolantById(bed.coolant).name, { temperature } = spillState(state, bed);
+      say(`${name[0].toUpperCase()}${name.slice(1)} at ${(temperature - 273.15).toFixed(0)} °C is running out ` +
+        `${room.isBoundary ? 'onto the ground' : `into ${room.label ?? room.id}`}.`);
     }
     return next ?? state;
   }

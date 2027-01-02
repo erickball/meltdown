@@ -207,11 +207,15 @@ test('hot nitrate boils water through the tubes of an exchanger', () => {
   assert(sim.state.flowNodes.get('hx-shell')!.fluid.pressure > P * 1.05, 'the boiler stayed at its pressure');
 });
 
-test('a salt line opening into the air stops the run, and says why', () => {
+test('a salt line opening into the air leaves its salt on the ground', () => {
   const sim = loop(NITRATE, 600);
   const leak = { ...sim.state.flowConnections.find(f => f.fromNodeId === 'pump')!, id: 'leak', toNodeId: 'atmosphere' };
   sim.state.flowConnections.push(leak);
-  stops(() => run(sim, 1, 0.1), /^\[Coolant\] Flow through 'leak' brings together .*nitrate salt/);
+  const held = totalMassAndEnergy(sim.state).mass;
+  run(sim, 1, 0.1);
+  const bed = sim.state.spills!.get('nitrate-on-atmosphere')!;
+  near(bed.mass, held - totalMassAndEnergy(sim.state).mass, 1e-6, 'kg on the ground');
+  assert(bed.mass > 50, `${bed.mass} kg`);
 });
 
 test('plants that cannot be are refused, with the reason', () => {

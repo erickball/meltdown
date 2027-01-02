@@ -101,7 +101,8 @@
  *   velocities rather than a round 0.3).
  */
 
-import { requireWater } from '../coolant';
+import { coolantOf, WATER } from '../coolant';
+import { STEAM_OFFSET } from '../crossing';
 import type { ConvectionConnection, FlowNode, SimulationState } from '../types';
 import { RateOperator, StateRates, createZeroRates } from '../rk45-solver';
 import {
@@ -588,7 +589,6 @@ export class HydrogenCombustionRateOperator implements RateOperator {
         rCO *= scale;
       }
       if (rH2 <= 0 && rCO <= 0) continue;
-      if (rH2 > 0) requireWater(gasOf(node), 'the steam a hydrogen flame makes');
 
       const nodeRates = rates.flowNodes.get(id) || { dMass: 0, dEnergy: 0 };
       if (!nodeRates.dNcg) nodeRates.dNcg = emptyGasComposition();
@@ -597,7 +597,9 @@ export class HydrogenCombustionRateOperator implements RateOperator {
       nodeRates.dNcg.CO2 += rCO;
       nodeRates.dNcg.O2 -= (rH2 + rCO) / 2;
       const waterRate = rH2 * HydrogenCombustionRateOperator.H2O_MOLAR_MASS;
-      nodeRates.dMass += waterRate;
+      // (Over salt or metal steam is a gas like the others: crossing.ts)
+      const asGas = coolantOf(gas) !== WATER;
+      if (asGas) nodeRates.dNcg.H2O += rH2; else nodeRates.dMass += waterRate;
 
       // Everything here happens inside ONE node, so what it holds changes by
       // the chemical release and nothing else: DELTA_U is on the scale nodes
@@ -605,7 +607,7 @@ export class HydrogenCombustionRateOperator implements RateOperator {
       // what the species destroyed and created hold included. Adding that
       // difference here as well made hydrogen burn 14% too hot.
       const release = rH2 * HydrogenCombustionRateOperator.DELTA_U +
-        rCO * HydrogenCombustionRateOperator.DELTA_U_CO;
+        rCO * HydrogenCombustionRateOperator.DELTA_U_CO - (asGas ? waterRate * STEAM_OFFSET : 0);
       nodeRates.dEnergy += release;
       if (gas.fluid.phase === 'two-phase') {
         // What is left to warm the gas once the new steam and CO2 hold what
@@ -617,8 +619,8 @@ export class HydrogenCombustionRateOperator implements RateOperator {
           (rH2 + rCO) / 2 * speciesEnergy('O2', T);
         const created =
           rCO * speciesEnergy('CO2', T) +
-          waterRate * steamSpecificEnergy(gas);
-        nodeRates.dGasSteam = (nodeRates.dGasSteam ?? 0) + waterRate;
+          (asGas ? rH2 * speciesEnergy('H2O', T) : waterRate * steamSpecificEnergy(gas));
+        if (!asGas) nodeRates.dGasSteam = (nodeRates.dGasSteam ?? 0) + waterRate;
         nodeRates.dGasHeat = (nodeRates.dGasHeat ?? 0) + release + consumed - created;
       }
       rates.flowNodes.set(id, nodeRates);

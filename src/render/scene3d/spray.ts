@@ -31,6 +31,7 @@ function hash(n: number): number {
   return x - Math.floor(x);
 }
 
+const WATER_DROPS = '#b4d3e6';
 const UP = new THREE.Vector3(0, 1, 0);
 
 export class BreakSpray {
@@ -43,7 +44,7 @@ export class BreakSpray {
   constructor() {
     this.crack = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: '#0d0b0a', side: THREE.DoubleSide }));
     const ball = new THREE.IcosahedronGeometry(1, 1);
-    this.drops = new THREE.InstancedMesh(ball, new THREE.MeshStandardMaterial({ color: '#b4d3e6', roughness: 0.25, transparent: true, opacity: 0.8 }), DROPS);
+    this.drops = new THREE.InstancedMesh(ball, new THREE.MeshStandardMaterial({ color: WATER_DROPS, roughness: 0.25, transparent: true, opacity: 0.8 }), DROPS);
     this.puffs = new THREE.InstancedMesh(ball, new THREE.MeshStandardMaterial({ color: '#f2f4f5', roughness: 1, transparent: true, opacity: 0.12, depthWrite: false }), PUFFS);
     // They move every frame, far from where the geometry was made
     this.drops.frustumCulled = this.puffs.frustumCulled = false;
@@ -58,6 +59,8 @@ export class BreakSpray {
     this.drops.visible = volume > 0 && m.liquid;
     this.puffs.visible = volume > 0 && !m.liquid;
     if (!(volume > 0)) return;
+    const c = m.color, look = this.drops.material as THREE.MeshStandardMaterial;
+    if (c) look.color.setRGB(c.r / 255, c.g / 255, c.b / 255, THREE.SRGBColorSpace); else look.color.set(WATER_DROPS);
     const mesh = m.liquid ? this.drops : this.puffs, n = m.liquid ? DROPS : PUFFS;
     // Plant z is up; three's y is
     const out = new THREE.Vector3(m.out.x, 0, -m.out.y), side = new THREE.Vector3(-out.z, 0, out.x);

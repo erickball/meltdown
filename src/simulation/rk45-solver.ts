@@ -21,7 +21,7 @@ import { clearStarvedOxidant, feedStarvedMetal, planStarvedOxidant } from './ope
  * - Solver combines rates using RK45 and adjusts timestep based on error
  */
 
-import { SimulationState, type FlowNode, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease, NodeRateRecord, BoilingDuty } from './types';
+import { SimulationState, type FlowNode, type SpillBed, SolverMetrics, ErrorContributor, PressureSolverConfig, DEFAULT_PRESSURE_SOLVER_CONFIG, SANITY_PRESSURE_TOLERANCE, SANITY_PRESSURE_SCALE_FLOOR, AtmosphereRelease, NodeRateRecord, BoilingDuty } from './types';
 import { cloneSimulationState } from './solver';
 import { PressureSolver, type ClosureErrorDetail, type Misplaced } from './operators/pressure-solver';
 import { stampStiffOtsgTubes, completeStiffOtsgTubes } from './operators/otsg-operator';
@@ -29,6 +29,7 @@ import { type GasComposition, ALL_GAS_SPECIES, emptyGasComposition, totalMass as
 import { coolantOf, LiquidsMeet, type Coolant } from './coolant';
 import { nodeWaterSpecificEnergy, updateLineColumns } from './operators/connection-hydraulics';
 import { exchangeLegs } from './operators/exchange-flow';
+import { addSpill } from './operators/spill-bed';
 import { updatePhaseTraffic } from './operators/phase-traffic';
 import { addStuff, type Stuff } from './two-region';
 import { addReleaseBooks, type ReleaseBooks } from './release-log';
@@ -140,6 +141,8 @@ export interface StateRates {
   releaseBooks?: ReleaseBooks;
   // m³/s of water arriving on (or soaking into) the ground, per terrain basin
   surfaceWater?: Map<number, number>;
+  /** kg/s and W arriving on beds of spilled salt or metal (spill-bed.ts). */
+  spills?: Map<string, SpillBed>;
 }
 
 // ============================================================================
@@ -454,6 +457,7 @@ export function addRates(a: StateRates, b: StateRates): StateRates {
     });
   }
 
+  for (const from of [a, b]) for (const [id, s] of from.spills ?? []) addSpill(result, id, s);
   if (a.surfaceWater || b.surfaceWater) {
     result.surfaceWater = new Map(a.surfaceWater ?? []);
     for (const [basin, dV] of b.surfaceWater ?? []) {
@@ -596,6 +600,7 @@ export function accumulateRates(target: StateRates, source: StateRates, factor =
     else target.pumps.set(id, { dEffectiveSpeed: r.dEffectiveSpeed * factor });
   }
 
+  for (const [id, s] of source.spills ?? []) addSpill(target, id, s, factor);
   if (source.surfaceWater) {
     if (!target.surfaceWater) target.surfaceWater = new Map();
     for (const [basin, dV] of source.surfaceWater) {
@@ -724,6 +729,7 @@ export function scaleRates(rates: StateRates, factor: number): StateRates {
     });
   }
 
+  for (const [id, s] of rates.spills ?? []) addSpill(result, id, s, factor);
   if (rates.surfaceWater) {
     result.surfaceWater = new Map();
     for (const [basin, dV] of rates.surfaceWater) result.surfaceWater.set(basin, dV * factor);
@@ -965,6 +971,13 @@ export function applyRatesToState(state: SimulationState, rates: StateRates, dt:
     }
   }
 
+  // Salt and metal on floors: the bed is there from the first of it that lands
+  for (const [id, r] of rates.spills ?? []) {
+    const beds = newState.spills ??= new Map(), bed = beds.get(id);
+    if (bed) { bed.mass += r.mass * dt; bed.energy += r.energy * dt; }
+    else beds.set(id, { ...r, mass: r.mass * dt, energy: r.energy * dt });
+  }
+
   // Accumulate NCG vented through boundary nodes (radiological source term)
   if (rates.surfaceWater && newState.surfaceWater) {
     for (const [basin, dV] of rates.surfaceWater) {
@@ -1044,6 +1057,9 @@ export function findNonFiniteRate(rates: StateRates): string {
   }
   for (const [id, r] of rates.thermalNodes) {
     if (!isFinite(r.dTemperature)) return `${id}.dTemperature=${r.dTemperature}`;
+  }
+  for (const [id, r] of rates.spills ?? []) {
+    if (!isFinite(r.mass) || !isFinite(r.energy)) return `spill ${id}: ${r.mass} kg/s, ${r.energy} W`;
   }
   if (!isFinite(rates.neutronics.dPower)) return `neutronics.dPower=${rates.neutronics.dPower}`;
   if (!isFinite(rates.neutronics.dPrecursorConcentration)) return 'neutronics.dPrecursorConcentration';

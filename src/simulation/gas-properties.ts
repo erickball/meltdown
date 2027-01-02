@@ -53,14 +53,14 @@ import { waterViscosity } from './steam-transport';
  */
 export type GasSpecies = 'N2' | 'O2' | 'H2' | 'He' | 'CO' | 'CO2' | 'Xe' | 'Ar'
   | 'I' | 'Cs' | 'Te' | 'BaSr' | 'Ru' | 'Ce' | 'La' | 'Ag'
-  | 'AeroN' | 'FuelVapor' | 'HCl';
+  | 'AeroN' | 'FuelVapor' | 'HCl' | 'H2O';
 
 /**
  * All supported gas species in order.
  */
 export const ALL_GAS_SPECIES: readonly GasSpecies[] = ['N2', 'O2', 'H2', 'He', 'CO', 'CO2', 'Xe', 'Ar',
   'I', 'Cs', 'Te', 'BaSr', 'Ru', 'Ce', 'La', 'Ag',
-  'AeroN', 'FuelVapor', 'HCl'] as const;
+  'AeroN', 'FuelVapor', 'HCl', 'H2O'] as const;
 
 /**
  * Gas composition - moles of each species present.
@@ -129,6 +129,13 @@ export interface GasComposition {
    * fuels.ts header. Do not build anything that reads this far from a fire.
    */
   HCl: number;
+  /**
+   * mol - steam in a node whose liquid is NOT water: over salt or lead, where
+   * the node's own liquid and vapour are those. In a water node it is always
+   * zero, and the steam there is the node's water. What goes from one kind to
+   * the other changes books at the opening (crossing.ts).
+   */
+  H2O: number;
 }
 
 /**
@@ -218,7 +225,8 @@ export function emptyGasComposition(): GasComposition {
     Ag: 0,
     AeroN: 0,
     FuelVapor: 0,
-    HCl: 0
+    HCl: 0,
+    H2O: 0
   };
 }
 
@@ -555,6 +563,20 @@ export const GAS_PROPERTIES: Record<GasSpecies, GasPropertyData> = {
     color: '#c8d048',           // sickly yellow-green
     name: 'Hydrogen Chloride',
     formula: 'HCl'
+  },
+  /** Steam over a liquid that is not water (see GasComposition). The modes are
+   *  H2O_CALORIC's: bend 1595 cm-1, stretches 3657 and 3756. */
+  H2O: {
+    molecularWeight: 0.018015,  // kg/mol, M_H2O_KG_PER_MOL
+    cp: 33.58,                  // J/(mol·K)
+    cv: 25.27,                  // J/(mol·K)
+    gamma: 1.33,
+    rotationalModes: 1.5,       // nonlinear
+    vibrationalTemperatures: [2295, 5255, 5400],
+    formationEnthalpy: -241826, // J/mol (CODATA)
+    color: '#d8e8f8',
+    name: 'Steam',
+    formula: 'H₂O'
   }
 };
 
@@ -591,6 +613,8 @@ const GAS_TRANSPORT: Record<GasSpecies, { k300: number; mu300: number }> = {
   AeroN: { k300: 0.005, mu300: 2.30e-5 },
   FuelVapor: { k300: 0.015, mu300: 0.75e-5 }, // ~propane/butane vapour
   HCl: { k300: 0.0133, mu300: 1.46e-5 },
+  // From steam at 800 K (0.0592 W/m-K, 2.90e-5 Pa-s), it being over hot salt
+  H2O: { k300: 0.0284, mu300: 1.46e-5 },
 };
 
 /**
@@ -920,12 +944,8 @@ export const R_GAS = 8.31446;
 // Molecular Diffusion
 // ============================================================================
 
-/**
- * A diffusing species: any non-condensable, or steam. Steam is not a
- * GasSpecies (water is tracked as a fluid, not an NCG) but it is an oxidant
- * and a diffusing partner, so the diffusion routines accept it by name.
- */
-export type DiffusingSpecies = GasSpecies | 'H2O';
+/** A diffusing species: any gas, steam included. */
+export type DiffusingSpecies = GasSpecies;
 
 /**
  * Fuller-Schettler-Giddings diffusion volumes (dimensionless), the standard
@@ -965,7 +985,7 @@ export const FULLER_DIFFUSION_VOLUMES: Record<DiffusingSpecies, number> = {
 
 /** Molecular weight (kg/mol) of any diffusing species, steam included. */
 export function speciesMolecularWeight(species: DiffusingSpecies): number {
-  return species === 'H2O' ? 0.018015 : GAS_PROPERTIES[species].molecularWeight;
+  return GAS_PROPERTIES[species].molecularWeight;
 }
 
 /**
