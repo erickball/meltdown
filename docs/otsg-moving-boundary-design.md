@@ -717,8 +717,13 @@ other.
   Per-zone exchange between the tubes and a zoned shell wall is not built.
 - The density a shell outflow is priced at for momentum is still the shell's
   bulk (mean-temperature) density, not the colder gas at the nozzle.
-- **Water on the shell side (to do).** The shell side of the bundle is a gas
-  model. The shell NODE handles water properly (phase, pressure, the
+- **Salt or metal on the shell side.** Marched like the gas, with the liquid's own
+  film and heat capacity (`liquidShellFilm`). Two differences: the tubes are wet up
+  to the liquid's level and its cover gas has the rest (`shellFilmAt`), and the node
+  holds the plain mean of its profile, since a liquid hardly thins as it warms. What
+  freezes is the node as a whole: salt freezing on cold tubes is not seen.
+- **Water on the shell side (to do).** For water the shell side of the bundle is a
+  gas model. The shell NODE handles water properly (phase, pressure, the
   steam-gas mixture), and the film's conductivity, viscosity and heat capacity
   are those of the gas and steam together (`shellGasProps`), so steam in the
   helium after a tube rupture is priced. But there is no boiling on the

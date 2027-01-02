@@ -771,7 +771,8 @@ export const componentDefinitions: Record<string, {
         'Once-through boiler splits the tube side into subcooled / boiling / ' +
         'superheated sections whose boundaries move with the phase boundaries, so one ' +
         'component can turn feedwater into superheated steam against a counterflow hot ' +
-        'stream. Use for OTSGs (helical HTGR steam generators); leave Lumped for ' +
+        'stream: gas, or a salt or metal, in the shell. Use for OTSGs (helical HTGR steam ' +
+        'generators, salt boilers); leave Lumped for ' +
         'flooded U-tube SGs. The tubes are drawn in ' +
         'those three bands, in flow order from the feed end: blue subcooled water, ' +
         'speckled liquid/steam where it is boiling, then white superheated steam. ' +

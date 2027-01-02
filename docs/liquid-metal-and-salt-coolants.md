@@ -55,7 +55,7 @@ well. What follows would survive an interface and be wrong.
 | `vaporPropsFor`, `steam-film.ts`, `phase-profile.ts`, `water-surface.ts`, `path-diffusion.ts` | the vapour is steam: molar mass, conductivity, viscosity | **silent** |
 | `critical-flow.ts` | its saturation line ends at 646.75 K | **silent** |
 | `rk45-solver.ts` (800 mL/kg and 1200 kg/m3), `rate-operators.ts` (1500 kg/m3) | three guards reject anything much denser than water | loud |
-| `otsg-operator.ts` | the once-through generator's shell takes gas or steam only, and throws on liquid | loud |
+| `otsg-operator.ts` | the once-through generator's shell takes gas or steam only, and throws on liquid (it takes salt and metal since 2027-01-02) | loud |
 | `mcci.ts`, `ice-bed.ts`, `condenser.ts`, `turbine-expansion.ts`, `surface-water.ts` | really about water, and should stay so | needs a refusal |
 
 `otsg.ts` is large but not a problem. Its tube side really is water, and can go
@@ -249,11 +249,12 @@ Dittus-Boelter on sodium is wrong in both directions. At Re 50,000 it gives
 Nu 16 against Lyon's 9. At Re 5,000 it gives 2.5 against 7.3, when the real value
 levels off and carries decay heat in natural circulation.
 
-One exchanger is missing. A lumped heat exchanger can have liquid on both sides,
-as the PWR's does. The **once-through generator cannot**: its shell is a gas
-model and throws on liquid. Until that is extended, salt and metal plants use
-lumped tubes inside a boiling shell. Lead and sodium plants want the
-once-through type for superheat.
+**Once-through boilers** take salt or metal on the shell (built 2027-01-02, ahead of
+phase 5), with the water inside the tubes as before. The liquid is marched over the
+tubes as the gas is. Across a helical bank its film is the same law as the gas's, for
+a metal Rickard, Dwyer and Dropkin's (mercury; no plant has used it yet); along
+straight tubes it is the one for passages. Salt wets each length of tube up to its
+level, and its cover gas has the rest. Water outside the tubes is still refused.
 
 ## When different fluids meet
 
@@ -316,7 +317,7 @@ its own, and easier once salt loops and freezing exist.
 | Pool-type vessel, with pumps and exchangers inside | **Partly.** Nesting exists (`containedBy`), and the PWR preset has an exchanger in a tank. An exchanger inside a `reactorVessel` is untested. Hot and cold pools need a `twoRegions` variant or two nodes |
 | Guard vessel | **Partly**, as a nested vessel |
 | Intermediate loop | **Exists**, as another circuit |
-| Once-through generator with liquid on the shell | **New** |
+| Once-through generator with liquid on the shell | **Exists** (2027-01-02) |
 | Electromagnetic pump | **New and small:** a pump with no rotor, so no coast-down. That is the safety question with them |
 | Passive cooling of the vessel by air | **Mostly exists:** natural draft (`gas-columns-and-draft.md`), wall radiation, and the Xe-100's water-cooled panels |
 | Decay-heat loop to an air cooler | **Existing parts**, and the natural use of NaK |
@@ -366,7 +367,8 @@ something usable and its own tests.
 | 2 | **Freezing and trace heating (done 2027-01-01)** | Loops that freeze in a blackout | ~800 | Flow shutting off smoothly as it freezes |
 | 3 | **FLiBe and pebbles (built 2027-01-01).** Salt in the vessel and the pebble bed | A salt-cooled pebble reactor with a nitrate loop | ~1200 | Calibrating reactivity on thin data |
 | 4 | **Leaks that do not burn.** Spill beds; floating pebbles; water flashing into hot salt or lead | Tube breaks and pipe breaks run on | ~1500 | Steam crossing between the two gas bookkeepings |
-| 5 | **Lead and fast neutronics.** The fast model with expansion; liquid on the once-through shell | A lead-cooled fast reactor | ~2500 | A believable fast k from geometry; the once-through shell |
+| 3b | **Superheated steam from salt (built 2027-01-02).** Liquid on the once-through shell | Both salt plants at 40%, up from 24% | ~150 | Nitrate freezing on the coldest tubes |
+| 5 | **Lead and fast neutronics.** The fast model with expansion | A lead-cooled fast reactor | ~2500 | A believable fast k from geometry |
 | 6 | **Sodium and NaK.** Pool vessel, EM pumps, boiling, void by position | An EBR-II-like plant and its 1986 tests | ~2500 | Boiling and reactivity together |
 | 7 | **Sodium chemistry.** Water reaction, pool fire, spray fire | Steam generator leaks and sodium fires | ~1500 | Fast heat release in small gas spaces |
 | 8 | *Fuel salt (separate decision)* | | large | |
@@ -380,10 +382,10 @@ and lumped exchangers holding them (`fluid.coolant`), refuses anything else, and
 run stops when two liquids meet. The builder has a liquid picker that
 changes a whole circuit, will not join unlike ones, and draws each in its own colour;
 nitrate past 600 C is warned of. The example plant is `htgr-salt.json`: helium heats
-nitrate from 298 to 550 C in four exchangers in series (each is lumped, so one alone
+nitrate to 550 C in four exchangers in series (each is lumped, so one alone
 could not get the salt hotter than the helium leaves; one in sections can:
-`docs/sectioned-heat-exchanger.md`), 238 MWt makes 57 MWe, and after a
-trip the hot tank runs the turbine for about 35 minutes. Steam as a gas species can wait
+`docs/sectioned-heat-exchanger.md`), and after a trip the hot tank runs the turbine
+for about half an hour. Steam as a gas species can wait
 for phase 4, as until then any opening between a salt circuit and air stops the run.
 
 The pressure solve left the gas's share out of the energy it tries a wet node at
@@ -410,7 +412,7 @@ library has no Monte Carlo case of pebbles in FLiBe to check k against (the near
 another graphite lattice in FLiBe, comes out about 1% low).
 
 The example plant is `fhr.json`, the size of the Mark 1 FHR design: 236 MWt, FLiBe
-in at 600 C and out at 700, two exchangers in series to nitrate at 550 C, and the
+in at 600 C and out at 700, one counterflow exchanger to nitrate at 550 C, and the
 tanks and turbine of `htgr-salt.json`. In a blackout with no trace heating the salt
 goes round by itself: its coldest dips to about 553 C in the first quarter of an hour,
 and from the second hour to the fourth (as far as it was run) it lies between 592 and
@@ -433,6 +435,29 @@ fission products dissolving in the salt (they ride its gas, and would open a bub
 in a full node if much fuel failed), FLiBe's own activation, and a vessel cooler for
 decay heat. Any break that lets salt or pebbles out lets in air, which still stops
 the run, so floating pebbles go with phase 4.
+
+**Phase 3b:** both salt plants had a boiler making saturated steam at 50 bar from
+33 C feedwater, and threw away most of what 550 C salt is worth. They now have a
+once-through boiler making 125 bar steam at about 527 C, and the Xe-100's feed train
+(deaerator, two heaters, bleeds), resized. Half an hour from the start:
+
+| | heat | electricity | nitrate | share |
+|---|---|---|---|---|
+| `htgr-salt.json` | 239 MW | 98 MWe (was 57) | 305 to 550 C | 41% |
+| `fhr.json` | 234 MW | 95 MWe (was 57) | 342 to 550 C | 41% |
+
+(The electricity is the generator's, with no pumps or circulator taken off.)
+
+The feed has to be hot: nitrate freezes at 238 C here, and the feed comes in at 245.
+125 bar and not the Xe-100's 165, because the salt comes within some 20 K of the water
+where boiling begins, and at 165 bar it would come closer. That gap, and not how much
+tube there is, sets how cold the nitrate goes back.
+
+In the FLiBe plant the nitrate goes back hotter on purpose. At the exchanger's cold
+end it stands across a tube wall from FLiBe at 600 C, which freezes at 459: a wall half
+way between 600 and 300 would be below that. The model knows a stream's temperature
+and not a film's, so it would not have shown it. For the same reason it does not show
+nitrate freezing on tubes of a boiler fed too cold until the salt as a whole does.
 
 **Left from phase 0**, when a plant can first be given another liquid: the
 factory, the construction side and the drawing still look up water. Steam made by

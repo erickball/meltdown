@@ -7,6 +7,7 @@
  */
 import { test, assert, report, buildSimFromFile, flowRate } from './lib/sim-harness';
 import { getTurbineCondenserState } from '../src/simulation';
+import { shellDrawTemperature } from '../src/simulation/operators/connection-hydraulics';
 
 test('full power through FLiBe and nitrate, then a trip with the FLiBe pump stopped', () => {
   const sim = buildSimFromFile('src/presets/fhr.json');
@@ -28,8 +29,12 @@ test('full power through FLiBe and nitrate, then a trip with the FLiBe pump stop
   const MW = sim.state.neutronics.power / 1e6, MWe = getTurbineCondenserState().turbinePower / 1e6;
   assert(MW > 220 && MW < 260, `core at ${MW.toFixed(0)} MW of 236`);
   assert(Math.abs(celsius('cb-1') - 700) < 8 && Math.abs(celsius('rv-1') - 605) < 12, `FLiBe ${celsius('rv-1').toFixed(0)} to ${celsius('cb-1').toFixed(0)} C`);
-  assert(Math.abs(celsius('ihx-1-shell') - 550) < 12, `nitrate leaves at ${celsius('ihx-1-shell').toFixed(0)} C`);
-  assert(MWe > 48, `${MWe.toFixed(0)} MWe`);
+  assert(Math.abs(celsius('pipe-hot-salt') - 550) < 12, `nitrate leaves at ${celsius('pipe-hot-salt').toFixed(0)} C`);
+  // (Cooler, and FLiBe would freeze on the tubes it comes in by)
+  const back = shellDrawTemperature(sim.state.flowNodes.get('boiler-1-shell')!, 0.5) - 273.15;
+  assert(back > 325 && back < 365, `nitrate comes back at ${back.toFixed(0)} C`);
+  assert(celsius('pipe-ms-1') > 510 && celsius('pipe-ms-1') < 545, `steam at ${celsius('pipe-ms-1').toFixed(0)} C`);
+  assert(MWe > 90 && MWe < 105, `${MWe.toFixed(0)} MWe`);
 
   sim.state.neutronics.scrammed = true;
   sim.state.neutronics.controlRodPosition = 0;
