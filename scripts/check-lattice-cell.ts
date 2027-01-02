@@ -50,7 +50,7 @@ export function toCell(c: Case): Cell {
 function tally(name: string, r: CellResult): void {
   const band = (g: number) => [1e5, 4, 1, 0].findIndex(e => Math.sqrt(GROUP_ENERGY[g] * GROUP_ENERGY[g + 1]) >= e);
   const all = Object.values(r.absorbed).reduce((s, a) => s + a.reduce((x, y) => x + y, 0), 0);
-  console.log(`  ${name}: Dancoff ${r.dancoff.map(x => x.toFixed(3)).join(' ')}, beta ${r.smeared.beta.toFixed(5)}; absorbed (model - reference)`);
+  console.log(`  ${name}: Dancoff at 6.7 eV ${r.dancoff.map(x => x[GROUP_ENERGY.indexOf(9.877)].toFixed(3)).join(' ')}, beta ${r.smeared.beta.toFixed(5)}; absorbed (model - reference)`);
   for (const [n, a] of Object.entries(r.absorbed)) {
     const bands = [0, 0, 0, 0], ref = refs[name]?.absorptionByEnergy[n];
     a.forEach((x, g) => { bands[band(g)] += x / all; });
@@ -61,15 +61,17 @@ function tally(name: string, r: CellResult): void {
 const words = process.argv.slice(2).filter(a => !a.startsWith('--')), detail = process.argv.includes('--detail');
 const refs = read('references.json') as Record<string, { k: number; sigma: number; absorptionByEnergy: Record<string, number[]> }>;
 /** How far off k may be, pcm; and a change from one case to another, pcm or this share of it. */
-const K_WITHIN = 1600, CHANGE_WITHIN = 450, CHANGE_SHARE = 0.25;
+const K_WITHIN = 1550, CHANGE_WITHIN = 360, CHANGE_SHARE = 0.22;
 /** Kinds known to be worse than that, pcm, with the reasons in docs/core-physics.md. */
-const KNOWN_WORSE: Record<string, number> = { 'fast-mox-na': 1800, 'odd-pwr-sodium': 3500 };
+const KNOWN_WORSE: Record<string, number> = { 'odd-pwr-sodium': 2600 };
+/** There to check the Monte Carlo against an experiment: it has a nuclide the model does not. */
+const NOT_FOR_MODEL = ['godiva'];
 const wrong: string[] = [];
 let compared = 0;
 const first = new Map<string, [number, number | undefined]>();
 console.log('case'.padEnd(34) + '   model     ref   pcm   | change from the first of its kind: model, ref');
 for (const c of read('cases.json') as Case[]) {
-  if ((words.length && !words.some(w => c.name.includes(w)))) continue;
+  if (NOT_FOR_MODEL.includes(c.name) || (words.length && !words.some(w => c.name.includes(w)))) continue;
   const t0 = performance.now();
   let k: number;
   try {
@@ -82,7 +84,11 @@ for (const c of read('cases.json') as Case[]) {
       if (detail) console.log(`  ${c.name}: k-infinity ${r.kInf.toFixed(4)}, generation time ${core.generationTime.toExponential(2)} s`);
     }
     if (detail) tally(c.name, r);
-  } catch (e) { console.log(c.name.padEnd(34) + ' ' + (e as Error).message); continue; }
+  } catch (e) {
+    console.log(c.name.padEnd(34) + ' ' + (e as Error).message);
+    if (refs[c.name]) wrong.push(`${c.name}: no answer, ${(e as Error).message}`);
+    continue;
+  }
   const ms = performance.now() - t0, ref = refs[c.name]?.k, rho = (x: number) => 1e5 * (1 - 1 / x);
   const family = c.name.split('/')[0].replace(/^(finite|infinite)$/, c.name), base = first.get(family) ?? [k, ref];
   if (!first.has(family)) first.set(family, base);

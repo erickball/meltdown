@@ -1,5 +1,5 @@
 """
-The 44-group neutron cross sections behind the lattice model,
+The 51-group neutron cross sections behind the lattice model,
 written to src/simulation/neutron-data.json.
 
 Source: ENDF/B-VIII.0 (National Nuclear Data Center, Brookhaven), its "neutrons"
@@ -25,6 +25,8 @@ What the numbers are (barns; energies in eV; groups from the top down):
     heavy isotopes the flux below 380 eV is instead solved for in a homogeneous
     mixture with hydrogen-like scattering of sigma0 barns (GROUPR's flux
     calculator), since U-238's low resonances are too wide for the factor.
+    For the moderators (the names with a molecule or crystal after them) the
+    Maxwellian is at their own temperature, and meets 1/E at 5 kT.
   - Below 4 eV scattering is off free gas at the nuclide's temperature, or by
     S(alpha,beta) for the names with a molecule or crystal after them. H_H2O
     and D_D2O are per H and per D; their oxygen is the free-gas O16.
@@ -38,6 +40,8 @@ What the numbers are (barns; energies in eV; groups from the top down):
 
 Between the tabulated points use a monotone cubic in log sigma0 (1/sigma0 above
 the highest finite one; see at_background) and a straight line in sqrt(T).
+"clearing" is the share of its collisions by which a nucleus of each mass takes a
+neutron out of a resonance as well as hydrogen would: see clearing().
 "scatter" is for infinite dilution: with shielding, take the change in "elastic"
 out of the scattering that stays in the group.
 """
@@ -49,10 +53,10 @@ from scipy.interpolate import PchipInterpolator
 from openmc.data import NATURAL_ABUNDANCE
 
 BOUNDS = [float(x) for x in """
-2.0e7 6.0655e6 3.679e6 2.231e6 1.353e6 8.21e5 5.0e5 3.025e5 1.83e5 1.11e5 6.734e4
+2.0e7 6.0655e6 4.724e6 3.679e6 2.865e6 2.231e6 1.738e6 1.353e6 1.054e6 8.21e5 5.0e5 3.025e5 1.83e5 1.11e5 6.734e4
 4.085e4 2.478e4 1.503e4 9.118e3 5.530e3 3.5191e3 2.23945e3 1.4251e3 9.06898e2
 3.67262e2 1.48728e2 7.55014e1 4.8052e1 2.77e1 1.5968e1 9.877 4.0 2.6 1.5 1.123
-0.972 0.85 0.625 0.4 0.35 0.28 0.22 0.14 0.1 0.067 0.042 0.025 0.015 1.0e-5""".split()]
+0.972 0.85 0.72 0.625 0.5 0.4 0.35 0.28 0.22 0.18 0.14 0.1 0.067 0.042 0.025 0.015 1.0e-5""".split()]
 G = len(BOUNDS) - 1
 FLUX_SOLVED = 380.         # below this GROUPR solves for the flux around heavy isotopes, just over a group bound
 THERMAL_TOP = 4.0          # a group bound: thermal scattering below, free atoms at rest above
@@ -151,8 +155,12 @@ def decks(name, mat, thermal_mat, fissile, scatters):
     nT, nS = len(temps), len(sig)
     thermr = (f"{thermal_mat} {mat} 20 {nT} 2 {1 if bound[4] else 0} 0 {bound[2]} {mt} 0/" if bound
               else f"0 {mat} 20 {nT} 1 0 0 1 {mt} 0/")
-    bounds = "\n".join(" ".join(f"{b:g}" if b != 1e-5 else "1e-5" for b in BOUNDS[::-1][i:i + 9]) for i in range(0, 45, 9))
+    bounds = "\n".join(" ".join(f"{b:g}" if b != 1e-5 else "1e-5" for b in BOUNDS[::-1][i:i + 9]) for i in range(0, len(BOUNDS), 9))
     weight = "0.15 0.035 8.208e5 1.4e6/"
+
+    def groupr_each(out, work):      # a moderator, in a thermal spectrum of its own temperature up to 5 kT
+        return "".join(f"groupr\n-21 -26 0 {out + i}/\n{mat} 1 0 4 1 1 1 1/\n'{name}'/\n{t:g}/\n1e10/\n{G}/\n{bounds}/\n"
+                       f"{5 * 8.617333e-5 * t:.5g} {8.617333e-5 * t:.5g} 8.208e5 1.4e6/\n" + "".join(f"{w}/\n" for w in work(0)) + "0/\n0/\n" for i, t in enumerate(temps))
 
     def groupr(out, sigma, n, flux_calc, work):
         first = f"{FLUX_SOLVED} {scatters:.4g} 50000/\n" if flux_calc else ""
@@ -168,6 +176,7 @@ def decks(name, mat, thermal_mat, fissile, scatters):
             f"broadr\n-21 -22 -23/\n{mat} {nT} 0 0 0./\n.001/\n{T}/\n0/\n"
             + (f"purr\n-21 -23 -24/\n{mat} {nT} {nS} 20 32 0 20/\n{T}/\n{S}/\n0/\n" if nS > 1 else "moder\n-23 -24/\n")
             + f"thermr\n{'30' if bound else '0'} -24 -26/\n{thermr}\n{T}/\n.002 {THERMAL_TOP}/\nstop\n")
+    if bound: return points, "moder\n20 -21/\n" + groupr_each(51, averages) + groupr_each(71, matrices) + "stop\n"
     return points, ("moder\n20 -21/\n" + groupr(91, S, nS, heavy and nS > 1, averages) + groupr(92, "1e10", 1, False, matrices) + "stop\n")
 
 def run(endf, njoy, work, name, iso):
@@ -200,7 +209,7 @@ def run(endf, njoy, work, name, iso):
         kept.write_text(deck)
         print(f"{here.name}: {label} done", flush=True)
         return True
-    return here if step(pointwise, "pointwise", ["tape26"]) and step(groups, "groups", ["tape91", "tape92"]) else None
+    return here if step(pointwise, "pointwise", ["tape26"]) and step(groups, "groups", [f"tape{u + i}" for u in (51, 71) for i in range(len(LIST[name][0]))] if name in BOUND else ["tape91", "tape92"]) else None
 run.dry = False
 
 
@@ -260,8 +269,9 @@ def read(name, iso, here):
     """One isotope, as arrays. Shapes: averages [T][s0][g], matrices [T][g][g']"""
     temps, sig = LIST[name]
     nT, nS = len(temps), len(sig)
-    avg, _ = gendf(here / "tape91")
-    mat, _ = gendf(here / "tape92")
+    if name in BOUND:
+        avg, mat = ({(i, *key[1:]): v for i in range(nT) for key, v in gendf(here / f"tape{u + i}")[0].items()} for u in (51, 71))
+    else: avg, mat = gendf(here / "tape91")[0], gendf(here / "tape92")[0]
     mt = BOUND[name][3] if name in BOUND else FREE_GAS
     thermals = [mt] + ([mt + 1] if name in BOUND and BOUND[name][4] else [])
     below = np.arange(G) >= COLD
@@ -369,6 +379,72 @@ def mix(name, parts):
     return out
 
 
+# ---- Getting clear of a resonance ----
+CLEAR_MASSES = [1, 12, 16, 23, 55, 91, 207, 236]
+CLEAR_T = 900
+CLEAR_MIXTURES = [(30, 8), (12, 8)]     # barns per U-238 of hydrogen, and of the nucleus in question
+
+def pointwise(path, mt, t):
+    """(energies, barns) of a reaction at the t-th temperature of a file of pointwise cross sections"""
+    key, lines, seen, inside = f"{3:2d}{mt:3d}", [], -1, False
+    with path.open() as f:
+        for line in f:
+            here = line[70:75] == key
+            if here and not inside: seen += 1
+            inside = here
+            if here and seen == t: lines.append(line)
+            elif seen == t: break
+    nr, n = (int(x) for x in record(lines[1])[4:6])
+    data = [x for l in lines[2 + (nr + 2) // 3:] for x in record(l)][:2 * n]
+    return np.array(data[::2]), np.array(data[1::2])
+
+def clearing(work, njoy):
+    """
+    [mass][g]: how much of a nucleus's scattering counts as background. Hydrogen knocks a neutron
+    clear of a resonance at one blow; a heavy nucleus takes so little that off a wide one the
+    neutron is often still inside. Found by following neutrons slowing down through U-238 with
+    hydrogen and the nucleus, and asking how much hydrogen alone gives the same capture. Only from
+    1.4 keV, where shading begins to matter, to 4 eV, and in groups with a resonance; 1 elsewhere.
+    """
+    here = work / "U238"
+    subprocess.run([njoy], input=b"moder\n-26 27/\nstop\n", cwd=here, check=True, stdout=subprocess.DEVNULL)
+    hot = LIST["U238"][0].index(CLEAR_T)
+    el, cap = pointwise(here / "tape27", 2, hot), pointwise(here / "tape27", 102, hot)
+    (here / "tape27").unlink(); (here / "output").unlink(missing_ok=True)
+    g0, g1 = BOUNDS.index(1.4251e3), BOUNDS.index(THERMAL_TOP)
+    step = 5e-5
+    u = np.arange(0, np.log(6000 / 3.5), step); e = 6000 * np.exp(-u)
+    elastic, capture = np.interp(e, *el), np.interp(e, *cap)
+    alone = [12, 20, 30, 40, 55, 75]
+    mixtures = [(h, 1, 0) for h in alone] + [(h, a, b) for a in CLEAR_MASSES[1:] for h, b in CLEAR_MIXTURES]
+    # [mixture][scatterer]: U-238, hydrogen, the nucleus
+    mass = np.array([[236.006, 1, a] for _, a, _ in mixtures], float)
+    plain = np.array([[0, h, b] for h, _, b in mixtures], float)
+    alpha = ((mass - 1) / (mass + 1)) ** 2
+    reach = np.where(alpha > 0, np.round(-np.log(np.maximum(alpha, 1e-99)) / step), len(u) + 1).astype(int)
+    reach = np.minimum(reach, len(u) + 1)
+    lost = np.where(reach <= len(u), np.exp(-reach * step), 0)
+    top = plain + np.array([elastic[0], 0, 0])
+    past, source = np.broadcast_to(top, (len(u) + 1, *top.shape)).copy(), top * (1 - lost)     # 1/E above the start
+    flux, rows, columns = np.empty((len(u), len(mixtures))), *np.indices(mass.shape)
+    for i in range(len(u)):
+        now = plain + np.array([elastic[i], 0, 0])
+        flux[i] = (source / (1 - alpha)).sum(axis=1) / (capture[i] + now.sum(axis=1))
+        scattered = now * flux[i][:, None]
+        left = np.where((reach <= i)[..., None], past[np.maximum(i - reach, 0) + 1, rows, columns][..., None], top[..., None])[..., 0]
+        past[i + 1] = scattered
+        source = source * np.exp(-step) + (scattered - left * lost) * step
+    out = np.ones((len(CLEAR_MASSES), G))
+    for g in range(g0, g1):
+        inside = (e < BOUNDS[g]) & (e >= BOUNDS[g + 1])
+        if (capture < elastic)[inside].all(): continue      # no resonance in this group to get clear of
+        seen = (capture[inside, None] * flux[inside]).sum(axis=0) / flux[inside].sum(axis=0)
+        like = np.exp(np.interp(seen[len(alone):], seen[:len(alone)], np.log(alone)))
+        share = (like - [h for h, _, _ in mixtures[len(alone):]]) / [b for _, _, b in mixtures[len(alone):]]
+        out[1:, g] = share.reshape(len(CLEAR_MASSES) - 1, -1).mean(axis=1)
+    return {"awr": CLEAR_MASSES, "share": out}
+
+
 # ---- JSON ----
 def short(x):
     if x == 0 or abs(x) < 1e-9: return "0"
@@ -442,7 +518,7 @@ def main():
     path = Path(__file__).resolve().parent.parent / "src/simulation/neutron-data.json"
     body = ",\n".join(f'"{n}":{dump(d)}' for n, d in out.items())
     text = ('{"source":"ENDF/B-VIII.0 through NJOY2016; scripts/build-neutron-data.py",\n"groups":'
-            + json.dumps(BOUNDS) + ',\n"nuclides":{\n' + body + "\n}}\n")
+            + json.dumps(BOUNDS) + ',\n"clearing":' + dump(clearing(work, njoy)) + ',\n"nuclides":{\n' + body + "\n}}\n")
     json.loads(text)
     path.write_text(text, newline="\n")
     print(f"{len(out)} nuclides, {len(text) / 1e6:.2f} MB -> {path}")

@@ -75,8 +75,8 @@ export interface CellResult {
   kInf: number;
   /** The cell stirred into one material, flux-weighted: what the core as a whole sees. */
   smeared: Smeared;
-  /** Dancoff factor of each self-shading lump or zone, in the order they were given. */
-  dancoff: number[];
+  /** Dancoff factor of each self-shading lump or zone, in the order they were given, by group. */
+  dancoff: Float64Array[];
   /** Neutrons each nuclide absorbed, by group, per neutron born. */
   absorbed: Record<string, Float64Array>;
   /** Flux in each part (as the zones and lumps were given, lumps first), by [group * parts + part], per neutron born. */
@@ -374,24 +374,36 @@ interface PartSigma {
   makers: Array<{ of: Nuclide; production: Float64Array }>;
 }
 
-/** What a neutron sees of everything but resonances, 1/cm: for the background. */
-const potentialOf = (p: Part) => p.nuclides.reduce((s, x) => s + x.density * x.of.potential, 0);
+/** What gets a neutron clear of a resonance in this group, 1/cm: for the background. */
+const clearsOf = (p: Part, g: number) => p.nuclides.reduce((s, x) => s + x.density * x.of.clears[g], 0);
 
 /**
  * How much of its surface each self-shading part has facing others like it: one
  * less the black-lump limit of the chance of leaving it and not ending in another.
+ * By group [part][g], since what lies between them stops more in some than in others.
  */
-function dancoffFactors(cell: Cell, geo: ReturnType<typeof partsOf>, lines: Lines): number[] {
+function dancoffFactors(cell: Cell, geo: ReturnType<typeof partsOf>, lines: Lines): Float64Array[] {
+  const out = geo.parts.map(() => new Float64Array(GROUPS)), done = new Map<string, number[]>();
+  for (let g = 0; g < GROUPS; g++) {
+    const same = geo.parts.map(p => clearsOf(p, g)).join();
+    let d = done.get(same);
+    if (!d) done.set(same, d = dancoffFactorsIn(g, cell, geo, lines));
+    d.forEach((x, i) => { out[i][g] = x; });
+  }
+  return out;
+}
+
+function dancoffFactorsIn(g: number, cell: Cell, geo: ReturnType<typeof partsOf>, lines: Lines): number[] {
   const { parts } = geo, n = parts.length, sigma = new Float64Array(n), P = new Float64Array(n * n);
   const fuel = parts.map(p => p.nuclides.some(x => x.of.fissionable));
   const standing = cell.shape === 'cylinder' && parts.some((p, i) => fuel[i] && p.places)
-    && parts.every((p, i) => !fuel[i] || p.places || !p.lump) ? standingPins(cell, geo, fuel) : undefined;
+    && parts.every((p, i) => !fuel[i] || p.places || !p.lump) ? standingPins(g, cell, geo, fuel) : undefined;
   const of = (i: number): number => {
     const p = parts[i];
     if (p.coats !== undefined) return of(p.coats);      // it faces what its middle does
     if (standing && fuel[i] && p.places) return standing[i];
     const like = parts.map((q, j) => q.material === p.material || (fuel[i] && fuel[j]));
-    parts.forEach((q, j) => { sigma[j] = like[j] ? 1e4 / q.chord : potentialOf(q); });
+    parts.forEach((q, j) => { sigma[j] = like[j] ? 1e4 / q.chord : clearsOf(q, g); });
     partProbabilities(cell, geo, lines, sigma, P);
     let leaves = 0;
     for (let j = 0; j < n; j++) if (!like[j]) leaves += P[i * n + j];
@@ -405,7 +417,7 @@ function dancoffFactors(cell: Cell, geo: ReturnType<typeof partsOf>, lines: Line
  * one pin in each ring to whatever fuel they meet. Those that reach the cell's
  * edge come back in at random, as often as it takes.
  */
-function standingPins(cell: Cell, geo: ReturnType<typeof partsOf>, fuel: boolean[]): number[] {
+function standingPins(g: number, cell: Cell, geo: ReturnType<typeof partsOf>, fuel: boolean[]): number[] {
   const { parts, radii } = geo, R = radii[radii.length - 1];
   const base = cell.zones.map(() => 0);
   const pins: Array<{ x: number; y: number; black: number; layers: Array<{ outer: number; sigma: number }> }> = [];
@@ -418,12 +430,12 @@ function standingPins(cell: Cell, geo: ReturnType<typeof partsOf>, fuel: boolean
       if (at) {
         const size = lumps.radii[lumps.radii.length - 1].outer;
         room[z] -= at.length * Math.PI * size * size;
-        const layers = own.map((p, i) => ({ outer: lumps.radii[i].outer, sigma: potentialOf(p) }));
+        const layers = own.map((p, i) => ({ outer: lumps.radii[i].outer, sigma: clearsOf(p, g) }));
         for (const [x, y] of at) pins.push({ x, y, black: fuel[index] ? lumps.radii[0].outer : 0, layers });
-      } else for (const p of own) base[z] += p.volume * potentialOf(p);
+      } else for (const p of own) base[z] += p.volume * clearsOf(p, g);
       index += lumps.radii.length;
     }
-    base[z] = fuel[index] ? Infinity : (base[z] + parts[index].volume * potentialOf(parts[index])) / room[z];
+    base[z] = fuel[index] ? Infinity : (base[z] + parts[index].volume * clearsOf(parts[index], g)) / room[z];
     index++;
   });
 
@@ -507,15 +519,16 @@ function standingPins(cell: Cell, geo: ReturnType<typeof partsOf>, fuel: boolean
  * Cross sections of each nuclide of a part among the others. What the others
  * scatter depends in turn on their own shading, so go round until it holds still.
  */
-function shaded(p: Part, dancoff: number): Array<{ of: Nuclide; density: number; x: Microscopic }> {
+function shaded(p: Part, dancoff: Float64Array): Array<{ of: Nuclide; density: number; x: Microscopic }> {
   const G = GROUPS, T = p.material.temperature;
-  const facing = p.shades ? surfaces(p.lump?.shape ?? 'pin', dancoff).map(s => ({ share: s.share, sigma: s.times / p.chord })) : [{ share: 1, sigma: 0 }];
+  // [group][which of the two]
+  const facing = Array.from(dancoff, d => p.shades ? surfaces(p.lump?.shape ?? 'pin', d).map(s => ({ share: s.share, sigma: s.times / p.chord })) : [{ share: 1, sigma: 0 }]);
   const look = (i: number, others: Float64Array): Microscopic => {
     const { of, density } = p.nuclides[i];
-    const each = facing.map(f => {
-      const background = others.map(s => (s + f.sigma) / density), x = of.at(T, background);
+    const each = facing[0].map((_, k) => {
+      const background = others.map((s, g) => (s + facing[g][k].sigma) / density), x = of.at(T, background);
       // The flux left in the group, in the same approximation the tables are made in
-      return { x, flux: background.map((b, g) => f.share * (b === Infinity ? 1 : b / (b + x.total[g]))) };
+      return { x, flux: background.map((b, g) => facing[g][k].share * (b === Infinity ? 1 : b / (b + x.total[g]))) };
     });
     if (each.length === 1) return each[0].x;
     const [a, b] = each, mix = (u: Float64Array, v: Float64Array) =>
@@ -525,12 +538,15 @@ function shaded(p: Part, dancoff: number): Array<{ of: Nuclide; density: number;
       total: mix(a.x.total, b.x.total), shaded: mix(a.x.shaded, b.x.shaded),
     };
   };
-  const shades = p.nuclides.map(n => n.of.sigma0.length > 1), all = potentialOf(p);
-  let xs = p.nuclides.map(({ of, density }, i) => look(i, new Float64Array(G).fill(all - density * of.potential)));
+  const shades = p.nuclides.map(n => n.of.sigma0.length > 1);
+  const all = Float64Array.from({ length: G }, (_, g) => clearsOf(p, g));
+  let xs = p.nuclides.map(({ of, density }, i) => look(i, all.map((s, g) => s - density * of.clears[g])));
+  // Each one's total, less the scattering that leaves neutrons where they were
+  const stops = (i: number, g: number) => p.nuclides[i].density * (xs[i].total[g] - p.nuclides[i].of.potential + p.nuclides[i].of.clears[g]);
   if (shades.some(Boolean)) for (let round = 0; round < 3; round++) {
     const total = new Float64Array(G);
-    xs.forEach((x, i) => { for (let g = 0; g < G; g++) total[g] += p.nuclides[i].density * x.total[g]; });
-    xs = xs.map((x, i) => shades[i] ? look(i, total.map((t, g) => Math.max(0, t - p.nuclides[i].density * x.total[g]))) : x);
+    xs.forEach((_, i) => { for (let g = 0; g < G; g++) total[g] += stops(i, g); });
+    xs = xs.map((x, i) => shades[i] ? look(i, total.map((t, g) => Math.max(0, t - stops(i, g)))) : x);
   }
   return p.nuclides.map((n, i) => ({ ...n, x: xs[i] }));
 }
@@ -577,7 +593,7 @@ function thinAcrossGroups(xs: PartSigma[], parts: Part[]): void {
   }
 }
 
-function partSigma(p: Part, dancoff: number): PartSigma {
+function partSigma(p: Part, dancoff: Float64Array): PartSigma {
   const G = GROUPS;
   const out: PartSigma = {
     transport: new Float64Array(G), total: new Float64Array(G), absorption: new Float64Array(G),
@@ -786,7 +802,7 @@ function smear(xs: PartSigma[], parts: Part[], flux: Float64Array, n: number, bo
 /** Cross sections of one material by itself, as of a reflector this thick (cm). */
 export function plainMaterial(material: CellMaterial, thickness: number): Smeared {
   const geo = partsOf({ shape: 'sphere', zones: [{ outer: thickness, material }] });
-  const part = { ...geo.parts[0], chord: 2 * thickness }, x = partSigma(part, 0);
+  const part = { ...geo.parts[0], chord: 2 * thickness }, x = partSigma(part, new Float64Array(GROUPS));
   return {
     flux: new Float64Array(GROUPS).fill(1), transport: x.transport, absorption: x.absorption, production: x.production,
     fission: x.fission, scatter: x.scatter, chi: new Float64Array(GROUPS), beta: 0, lambda: 0,

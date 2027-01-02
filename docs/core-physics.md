@@ -8,7 +8,7 @@
   reflector, control rods. Each is its own choice. Nothing names a reactor type.
 - Its reactivity is worked out from measured cross sections (ENDF/B-VIII.0), with no
   constant fitted to a reactor.
-- k is within about 1% of Monte Carlo, or 1.7% for fast cores. One odd mixture is 3.3% off (below). The sign of every void
+- k is within about 1.1% of Monte Carlo, or 1.5% for fast cores. One odd mixture is 2.5% off (below). The sign of every void
   and temperature effect compared so far is right.
 - It applies to cores given an enrichment or a fuel material, and to pebble beds. Presets
   that state their own coefficients still use those.
@@ -17,7 +17,7 @@
 
 | Step | File | What it does |
 |---|---|---|
-| Cross sections | `neutron-data.json`, `neutron-data.ts` | 50 nuclides, 44 energy groups, by temperature and by how much else shares the space |
+| Cross sections | `neutron-data.json`, `neutron-data.ts` | 50 nuclides, 51 energy groups, by temperature and by how much else shares the space |
 | One cell | `lattice-cell.ts` | A pin and its water, a pebble and its gas, a channel in its moderator. Follows neutrons from collision to collision |
 | The whole core | `core-leakage.ts` | Stirs the cell into one material and lets it leak, with a graphite reflector if there is one |
 | The plant's view | `lattice.ts` | Builds the cell from the design, and keeps a table of reactivity that fills in where the plant goes |
@@ -33,29 +33,35 @@ so a change between two cases is good to about 100.
 
 | | This model, pcm | Monte Carlo, pcm |
 |---|---|---|
-| PWR cell, k | -0.8% | |
-| PWR, coolant almost gone | -42,400 | -43,000 |
-| PWR, fuel 600 K hotter | -1,160 | -980 |
-| CANDU cell, k | +0.3% | |
-| CANDU, channels voided | +1,420 | +1,700 |
+| PWR cell, k | -0.6% | |
+| PWR, coolant almost gone | -42,500 | -43,000 |
+| PWR, fuel 600 K hotter | -1,140 | -980 |
+| CANDU cell, k | +0.4% | |
+| CANDU, channels voided | +1,440 | +1,700 |
 | CANDU cooled by light water, voided | +8,000 | +8,900 |
-| RBMK cell, k | -0.1% | |
-| RBMK fresh, water 0.75 to 0.04 g/cm3 | +390 | +720 |
-| RBMK burnt, water 0.50 to 0.04 g/cm3 | +600 | +1,010 |
+| RBMK cell, k | +0.0% | |
+| RBMK fresh, water 0.75 to 0.04 g/cm3 | +490 | +720 |
+| RBMK burnt, water 0.50 to 0.04 g/cm3 | +780 | +1,010 |
 
 Known to be off, and why:
 
-- **U-238 captures 3-4% too much in PWR pins, and in an RBMK's once the channels are empty.**
-  So voiding channels adds too little: by 15% in a CANDU and 40% in an RBMK. It is in how a
-  lump of fuel is taken to shade itself and its neighbours, and is not yet tracked down. It is
-  not the cross sections, which agree within 2% with slowing neutrons through uranium and
-  hydrogen directly. Nor is it that oxygen may fail to knock a neutron clear of a wide resonance: that
-  was worked out too, and matters only at 6.7 eV, by about 1% of the capture there.
-- **Fast cores come out up to 1.7% high.** The groups are wide where sodium and iron have
+- **Voiding channels adds too little:** by 15% in a CANDU, 23% in a burnt RBMK, 33% in a fresh
+  one. Three things make up most of it, each measured against Monte Carlo group by group. Pins
+  in a cluster are taken to stand at random, which puts 13-17% too much fast flux in the fuel.
+  U-238 takes about 3% too much at its 6.7 eV resonance once the channels are empty. And
+  plutonium takes too little of the slow neutrons, more so dry than wet.
+  Following neutrons between the pins' real places, and solving the flux within each resonance,
+  put the first two right, but left the void effect further off (the errors had been
+  cancelling) and took ten times as long. So neither is in.
+- **Heavy atoms hardly help a neutron past a wide resonance,** and the model allows for it. Off
+  zirconium at 6.7 eV only a tenth of collisions do. The shares (`clearing` in
+  `neutron-data.json`) are worked out from U-238's own resonances and are used for every
+  nuclide's.
+- **Fast cores come out up to 1.5% high.** The groups are wide where sodium and iron have
   resonances, and the flux within each is taken as smooth.
-- **Low-enriched oxide pins in sodium, with no moderator, come out 3.3% high.** Most of the
+- **Low-enriched oxide pins in sodium, with no moderator, come out 2.5% high.** Most of the
   neutrons are then at the middle energies, where the last point is at its worst. Such a
-  core is far from critical (k 0.73), and sodium is not yet a coolant in the simulator.
+  core is far from critical (k 0.75), and sodium is not yet a coolant in the simulator.
 - **Graphite-reflected cores come out 1% low.** A cylinder is treated as the sphere that leaks
   as much.
 
