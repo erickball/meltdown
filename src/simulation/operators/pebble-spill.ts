@@ -660,6 +660,11 @@ export function getPebbleHeapDiagnostics():
   return lastHeapDiagnostics;
 }
 
+/** Forget them (see display-reports.ts). */
+export function clearPebbleHeapDiagnostics(): void {
+  lastHeapDiagnostics.clear();
+}
+
 /**
  * What a heap's surface radiates TO.
  *
