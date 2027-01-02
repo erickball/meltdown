@@ -94,6 +94,9 @@ Against Monte Carlo on seven lopsided cores the power of any eighth of the heigh
 to 3% of the core's, and k to 350 pcm (1100 for a stirred-up core the size of an RBMK, most
 of it there without the regions).
 
+A plant starts with its power where its neutrons put it and each part as warm as that makes
+it, the two settled together when it is built. That takes some seconds more.
+
 A controller's sensor on the core's own node (`cb-1`) reads the *bottom level* of a core in
 parts. For the outlet, point it at the top one (`cb-1-z4`, of four).
 

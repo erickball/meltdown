@@ -196,8 +196,7 @@ export function rodsWorth(n: NeutronicsState, state: SimulationState, worth: num
     if (hi > 1e4 || more <= most) throw new Error(`[Neutronics] no amount of rod where the banks of core '${n.coreId}' stand takes ${worth} (${most} is about the most)`);
     most = more;
   }
-  for (let i = 0; i < 40 && hi - lo > 1e-9 * hi; i++) { const mid = (lo + hi) / 2; if (takes(mid) < worth) lo = mid; else hi = mid; }
-  return (lo + hi) / 2;
+  return root(rods => takes(rods) - worth, lo, hi);
 }
 
 /** The rod position the core is critical at as it is, to 0.01 pcm; undefined, with its reactivity rods out and in, if it is at none. */
@@ -205,14 +204,19 @@ export function criticalPosition(n: NeutronicsState, state: SimulationState): { 
   const at = (position: number): number => solveRegions({ ...n, controlRodPosition: position }, state, Infinity).rho;
   const out = at(1), ins = at(0);
   if (!(ins <= 0 && out >= 0)) return { out, in: ins };
-  let lo = 0, hi = 1, a = ins, b = out;
-  for (let round = 0, side = 0; ; round++) {
-    // (false position, halving the end that stays put)
-    const position = b === a ? lo : lo - a * (hi - lo) / (b - a), rho = at(position);
-    if (Math.abs(rho) < 1e-7) return { position, out, in: ins };
-    if (round > 100) throw new Error(`[Neutronics] no rod position is found that makes core '${n.coreId}' critical (${rho} at ${position})`);
-    if (rho < 0) { lo = position; a = rho; if (side < 0) b /= 2; side = -1; } else { hi = position; b = rho; if (side > 0) a /= 2; side = 1; }
+  return { position: root(at, 0, 1), out, in: ins };
+}
+
+/** Where `f`, a reactivity that rises from below nought at `lo` to above it at `hi`, is nought to 0.01 pcm: false position, halving the end that stays put. */
+function root(f: (x: number) => number, lo: number, hi: number): number {
+  let a = f(lo), b = f(hi);
+  if (b === a) return lo;
+  for (let round = 0, side = 0; round < 100; round++) {
+    const x = lo - a * (hi - lo) / (b - a), y = f(x);
+    if (Math.abs(y) < 1e-7) return x;
+    if (y < 0) { lo = x; a = y; if (side < 0) b /= 2; side = -1; } else { hi = x; b = y; if (side > 0) a /= 2; side = 1; }
   }
+  throw new Error(`[Neutronics] no answer between ${lo} and ${hi} (${a} and ${b})`);
 }
 
 /** Neutrons made per second by point, over nominal and Lambda, in a core its source alone keeps going, delayed neutrons and all. */

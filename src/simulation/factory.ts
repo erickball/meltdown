@@ -1148,34 +1148,38 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
       // levels are split off first, so every later reference - thermal
       // wiring, neutronics, the reflector - sees the nodes it will use.
       const grid = coreGrid(component as any);
-      const start = nodalizedCoreStart(component, grid, plantState);
-      if ((component as any).fuelForm === 'pebbles') {
-        const whole = state.flowNodes.get(id);
-        splitCoreGasNodes(component as any, grid,
-          pebbleLevelPath(corePebbleGeometry(component), grid), state,
-          (component as any).coreBottomElevation ?? 0.5,
-          start && whole ? (level, volume) => createFluidState(start.gas[level],
-            startingPressure((component as any).fluid, NaN), 'vapor', 1, volume,
-            (component as any).initialNcg) : undefined);
-      } else if (!grid.single) {
-        const whole = state.flowNodes.get(id);
-        if (!isCoreBarrel || !whole) {
-          throw new Error(
-            `[Factory] Core '${id}' declares a ${grid.nLevels} x ${grid.nRings} grid, but only a core in a core ` +
-            `barrel can be divided: the lines into a ${component.type} do not know its levels.`);
+      const fill = (state: SimulationState, grid: CoreGrid, lattice?: LatticeParams, quiet = false): void => {
+        const start = nodalizedCoreStart(component, grid, plantState);
+        if ((component as any).fuelForm === 'pebbles') {
+          const whole = state.flowNodes.get(id);
+          splitCoreGasNodes(component as any, grid,
+            pebbleLevelPath(corePebbleGeometry(component), grid), state,
+            (component as any).coreBottomElevation ?? 0.5,
+            start && whole ? (level, volume) => createFluidState(start.gas[level],
+              startingPressure((component as any).fluid, NaN), 'vapor', 1, volume,
+              (component as any).initialNcg) : undefined);
+        } else if (!grid.single) {
+          const whole = state.flowNodes.get(id);
+          if (!isCoreBarrel || !whole) {
+            throw new Error(
+              `[Factory] Core '${id}' declares a ${grid.nLevels} x ${grid.nRings} grid, but only a core in a core ` +
+              `barrel can be divided: the lines into a ${component.type} do not know its levels.`);
+          }
+          splitCoreGasNodes(component as any, grid, rodLevelPath(id, coreRodGeometry(component), grid), state,
+            (component as any).coreBottomElevation ?? 0.5,
+            rodLevelFluid(whole, grid, a => start?.gas[a] ?? whole.fluid.temperature,
+              !startsShutDown(component as any) && coreFlowsUp(component, grid, plantState)));
         }
-        splitCoreGasNodes(component as any, grid, rodLevelPath(id, coreRodGeometry(component), grid), state,
-          (component as any).coreBottomElevation ?? 0.5,
-          rodLevelFluid(whole, grid, a => start?.gas[a] ?? whole.fluid.temperature,
-            !startsShutDown(component as any) && coreFlowsUp(component, grid, plantState)));
-      }
-      const thermalNodes = createThermalNodesFromCore(component, grid, start);
-      for (const node of thermalNodes) {
-        state.thermalNodes.set(node.id, node);
-      }
+        const thermalNodes = createThermalNodesFromCore(component, grid, start);
+        for (const node of thermalNodes) {
+          state.thermalNodes.set(node.id, node);
+        }
 
-      // Set up neutronics (thermal + flow nodes for this core exist by now)
-      state.neutronics = createNeutronicsFromCore(component, state);
+        // Set up neutronics (thermal + flow nodes for this core exist by now)
+        state.neutronics = createNeutronicsFromCore(component, state, lattice, quiet);
+      };
+      const settled = settledCore(component, grid, state, fill);
+      fill(state, settled.grid, settled.lattice);
 
       // Create convection connection from fuel to coolant
       // For core barrels, the coolant is the core barrel's own flow node
@@ -4351,7 +4355,8 @@ function coolantSharesOf(component: PlantComponent): number[] | undefined {
  * @param state - simulation state built so far (coolant flow node and fuel
  *   thermal node for this core must already exist)
  */
-function createNeutronicsFromCore(component: PlantComponent, state?: SimulationState): NeutronicsState {
+function createNeutronicsFromCore(component: PlantComponent, state?: SimulationState, lattice?: LatticeParams, quiet = false): NeutronicsState {
+  const console = quiet ? { log: () => {}, warn: () => {} } : globalThis.console;
   const vessel = component as any;
 
   // Rated thermal power: construction stores the user's setting as
@@ -4422,6 +4427,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
       refCoolantTemp: coreCoolant?.temperature,
       reflectorThickness: vessel.reflectorThickness ?? 0,
     };
+    if (lattice) latticeParams = lattice;
     derivedCoeffs = deriveNeutronics(latticeParams);
 
     // Cut into levels and rings, each is as it is, unless the design states
@@ -4548,7 +4554,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     refCoolantTemp = coreCoolant.temperature;
     refCoolantDensity = coreCoolant.density;
     // Critical position: rho = excess - worth*(1 - pos) = 0
-    rodPosition = parts ? criticalRods(parts, state!) : 1 - excessReactivity / controlRodWorth;
+    rodPosition = parts ? criticalRods(parts, state!, console) : 1 - excessReactivity / controlRodWorth;
     if (rodPosition < 0.05 || rodPosition > 0.95) {
       if (derivedCoeffs) {
         // Lattice-derived margin: a marginal/subcritical DESIGN is a valid
@@ -4695,7 +4701,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   // paths, boron included. initializeCritical (presets) already did its
   // own positioning above and takes precedence.
   if (parts && vessel.startCritical && !vessel.initializeCritical) {
-    neutronics.controlRodPosition = Math.max(0, Math.min(1, criticalRods(parts, state!)));
+    neutronics.controlRodPosition = Math.max(0, Math.min(1, criticalRods(parts, state!, console)));
   } else if (vessel.startCritical && !vessel.initializeCritical) {
     neutronics.controlRodPosition = 1;
     const base = computeReactivityComponents(neutronics, initInputs).total;
@@ -4757,8 +4763,35 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
   return neutronics;
 }
 
+/**
+ * How a core in parts starts: with its power where its neutrons put it, and every
+ * part as warm as that makes it. Each follows from the other, so it is filled on a
+ * copy of the plant, over and over, until they agree. The lattice is the one it was
+ * first filled with: only where its table is centred hangs on how warm that was.
+ */
+function settledCore(
+  component: PlantComponent, built: CoreGrid, state: SimulationState,
+  fill: (state: SimulationState, grid: CoreGrid, lattice?: LatticeParams, quiet?: boolean) => void,
+): { grid: CoreGrid; lattice?: LatticeParams } {
+  if (built.single || startsShutDown(component as any)) return { grid: built };
+  const flowNodes = structuredClone(state.flowNodes);
+  let grid = built, lattice: LatticeParams | undefined;
+  for (let round = 0; ; round++) {
+    const copy = { ...state, flowNodes: structuredClone(flowNodes), thermalNodes: new Map(state.thermalNodes), flowConnections: [...state.flowConnections] };
+    fill(copy, grid, lattice, true);
+    const n = copy.neutronics;
+    if (!n.regions) return { grid: built };
+    lattice = n.latticeParams;
+    const off = Math.max(...coreCells(grid).map(c => Math.abs(n.cellShares![c.fuelNodeId].power - c.powerFraction)));
+    if (off < 1e-4) return { grid, lattice };
+    if (round > 60) throw new Error(`[Factory] Core '${component.id}': its power and its temperatures do not settle (${off} of the power still moves)`);
+    // (half way: where it is made, it warms, and is made less)
+    grid = { ...grid, cells: grid.cells.map(row => row.map(c => ({ ...c, powerFraction: (c.powerFraction + n.cellShares![c.fuelNodeId].power) / 2 }))) };
+  }
+}
+
 /** The rod position a core in parts is critical at, or all out, or all in, if it is at none. */
-function criticalRods(n: NeutronicsState, state: SimulationState): number {
+function criticalRods(n: NeutronicsState, state: SimulationState, console: Pick<Console, 'log' | 'warn'>): number {
   const found = criticalPosition(n, state);
   if (found.position !== undefined) {
     console.log(`[Factory] Core '${n.coreId}': critical with its rods ${(100 * found.position).toFixed(1)}% withdrawn`);
