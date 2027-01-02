@@ -1,5 +1,7 @@
 // Construction manager for creating and managing components in construction mode
 
+import { rodBankProblem } from './rod-bank-editor';
+import type { RodBank } from '../simulation/types';
 import {
   DEFAULT_PUMP_MOTOR_ELEVATION,
   PlantState,
@@ -299,6 +301,27 @@ function setHxGasFill(
 /** What a core of rods is made of besides uranium, from its dialog. */
 function rodMaterials(props: Record<string, any>): { cladMaterial: string; plutonium: number; steelFraction: number } {
   return { cladMaterial: props.cladMaterial ?? 'zircaloy', plutonium: (props.plutoniumPct ?? 0) / 100, steelFraction: (props.steelPct ?? 0) / 100 };
+}
+
+const CUT_NEEDS_BARREL = 'Only a core in a reactor vessel can be cut into levels and rings. Set both to 1, or put it in a reactor vessel.';
+
+/** What measures the coolant of a core (controllers, trip logic), and at which level of it. */
+export function coreReaders(plant: PlantState, core: string): Array<{ label: string; level: number }> {
+  const found: Array<{ label: string; level: number }> = [];
+  const look = (x: unknown, levels: Set<number>): void => {
+    if (!x || typeof x !== 'object') return;
+    for (const [key, v] of Object.entries(x)) {
+      if (key !== 'targetId') look(v, levels);
+      else if (v === core) levels.add(1);
+      else if (typeof v === 'string' && v.startsWith(`${core}-z`)) levels.add(Number(v.slice(core.length + 2)));
+    }
+  };
+  for (const [id, c] of plant.components) {
+    const levels = new Set<number>();
+    look(c, levels);
+    for (const level of levels) found.push({ label: c.label || id, level });
+  }
+  return found;
 }
 
 export class ConstructionManager {
@@ -1550,6 +1573,10 @@ export class ConstructionManager {
         // Create a standalone core component (rendered as fuel assemblies)
         // Using vessel type but with special properties
         const coreHeight = props.height || 3.66;  // Default to typical PWR active height
+        if ((props.axialNodes ?? 1) * (props.radialRings ?? 1) > 1) {
+          this.lastRefusal = CUT_NEEDS_BARREL;
+          return null;
+        }
         const coreDiameter = props.diameter || 3.37;  // Default to typical PWR core diameter
 
         // Calculate actual fuel rod count from diameter and pitch (for simulation)
@@ -4355,7 +4382,8 @@ export class ConstructionManager {
       // A core standing in a tank. The dialog's height and diameter are the
       // core's, not the tank's, so this is the core being laid out again.
       const relaid = this.addCoreToContainer(componentId, properties);
-      if (relaid.success) {
+      if (!relaid.success) this.lastRefusal = relaid.error!;
+      else {
         if (properties.name !== undefined) component.label = properties.name;
         if (properties.nqa1 !== undefined) component.nqa1 = properties.nqa1;
       }
@@ -5450,7 +5478,8 @@ export class ConstructionManager {
    * This makes the container render with fuel rods inside, like the demo plant's reactor vessel.
    * Returns { success: boolean, error?: string } to provide error messages for display.
    */
-  addCoreToContainer(containerId: string, coreProperties: Record<string, any>): { success: boolean; error?: string } {
+  /** `note`: something about it that went in which the player should know. */
+  addCoreToContainer(containerId: string, coreProperties: Record<string, any>): { success: boolean; error?: string; note?: string } {
     const container = this.plantState.components.get(containerId) as Record<string, any>;
     if (!container) {
       const error = `Container ${containerId} not found`;
@@ -5479,6 +5508,21 @@ export class ConstructionManager {
       availableDiameter = container.barrelDiameter - container.barrelThickness / 2;
     } else {
       availableDiameter = container.innerDiameter || container.width || 3.37;
+    }
+
+    // How it is cut up, and its rod banks. (Fields nobody gave stay as they are.)
+    const barrel = container.type === 'reactorVessel' ? this.plantState.components.get(container.coreBarrelId) as CoreBarrelComponent | undefined : undefined;
+    const levels = coreProperties.axialNodes ?? barrel?.axialNodes ?? 1, rings = coreProperties.radialRings ?? barrel?.radialRings ?? 1;
+    const rodBanks: RodBank[] = coreProperties.rodBanks ?? barrel?.rodBanks ?? [];
+    if (levels * rings > 1) {
+      const wrong = !barrel ? CUT_NEEDS_BARREL : rodBankProblem(rodBanks, rings);
+      if (wrong) return { success: false, error: wrong };
+    }
+    const recut = !!barrel && levels !== (barrel.axialNodes ?? 1);
+    const readers = recut ? coreReaders(this.plantState, barrel.id) : [];
+    const gone = readers.filter(r => r.level > levels);
+    if (gone.length) {
+      return { success: false, error: `${gone.map(r => r.label).join(', ')} reads a level of this core there would no longer be. Have it read another first.` };
     }
 
     // Calculate actual fuel rod count from diameter and pitch (for simulation)
@@ -5649,6 +5693,13 @@ export class ConstructionManager {
           (coreBarrel as any).startupSourceNps = container.startupSourceNps;
           (coreBarrel as any).startCritical = container.startCritical;
           (coreBarrel as any).thermalPower = container.thermalPower;
+          // Where its levels end and how its power is shared were stated for the cut it had
+          if (recut) delete coreBarrel.axialBounds;
+          if (rings !== (coreBarrel.radialRings ?? 1)) delete coreBarrel.radialBounds;
+          if (recut || rings !== (coreBarrel.radialRings ?? 1)) delete coreBarrel.powerShape;
+          if (levels > 1) coreBarrel.axialNodes = levels; else delete coreBarrel.axialNodes;
+          if (rings > 1) coreBarrel.radialRings = rings; else delete coreBarrel.radialRings;
+          if (levels * rings > 1 && rodBanks.length) coreBarrel.rodBanks = rodBanks; else delete coreBarrel.rodBanks;
           if (container.fuelForm === 'pebbles') {
             (coreBarrel as any).fuelForm = 'pebbles';
             (coreBarrel as any).pebbleDiameter = container.pebbleDiameter;
@@ -5703,7 +5754,8 @@ export class ConstructionManager {
       ? `${container.pebbleCount ?? coreProperties.pebbleCount} pebbles`
       : `${actualFuelRodCount} fuel rods (${totalFuelRodVolume.toFixed(2)} m³)`;
     console.log(`[Construction] Added core to ${containerId}: ${fuelDesc}`);
-    return { success: true };
+    const bottom = levels > 1 ? readers.filter(r => r.level === 1).map(r => r.label) : [];
+    return { success: true, ...(bottom.length ? { note: `${bottom.join(', ')} now reads only the bottom level of the core. That is where the coolant comes out if it flows down through the core; if it flows up, have it read the top level instead.` } : {}) };
   }
 }
 

@@ -318,6 +318,41 @@ test("a building's basemat is as thick as asked, and priced so", () => {
   assert(cost[1] > cost[0], 'a thicker one must cost more');
 });
 
+test('a core is cut up, and its rods divided, as the dialog says', () => {
+  const p = plant(), rv = p.add('reactor-vessel'), core = `${rv}-core`;
+  const put = (fields: Record<string, unknown>) => p.manager.addCoreToContainer(rv, coreFields({ diameter: 2.4, ...fields }));
+  const rodBanks = [{ name: 'A', travel: [0, 0.6] }, { travel: [0.4, 1], rings: [0.25, 0.75] }];
+  const done = put({ axialNodes: 3, radialRings: 2, rodBanks });
+  assert(done.success, `core refused: ${done.error}`);
+  const n = p.build().neutronics;
+  assert(n.regions!.cells.length === 6, `${n.regions!.cells.length} parts`);
+  assert(n.regions!.banks.length === 2 && n.regions!.banks[0].name === 'A', 'its banks');
+
+  // Fields it is not given stay; another cut drops what was stated for the old one
+  p.part(core).axialBounds = [0.2, 0.5];
+  const { axialNodes: _, radialRings: __, rodBanks: ___, ...rest } = coreFields({ diameter: 2.4 });
+  assert(p.manager.addCoreToContainer(rv, rest).success && p.part(core).axialNodes === 3 && p.part(core).rodBanks.length === 2 && p.part(core).axialBounds, 'kept');
+  assert(put({ axialNodes: 4, radialRings: 2, rodBanks }).success && !p.part(core).axialBounds, 'bounds of three levels on four');
+
+  // Banks that do not fit the rings, or with a field emptied, are refused and change nothing
+  for (const bad of [[{ rings: [1] }], [{ share: 0.5 }, { share: 0.4 }], [{ stuckAt: null }], [{ travel: [null, 1] }]]) {
+    const no = put({ axialNodes: 2, radialRings: 2, rodBanks: bad });
+    assert(!no.success && no.error && p.part(core).axialNodes === 4, `${JSON.stringify(bad)} was taken`);
+  }
+
+  // A controller on a core that is cut up reads its bottom level: say so, and leave it a level to read
+  p.state.components.set('pid', { id: 'pid', type: 'controller', label: 'Rods', sensor: { kind: 'node-temperature', targetId: core } } as never);
+  assert(put({ axialNodes: 5, radialRings: 1 }).note?.startsWith('Rods now reads'), 'nothing said of the controller');
+  p.part('pid').sensor.targetId = `${core}-z5`;
+  assert(put({ axialNodes: 3, radialRings: 1 }).error?.startsWith('Rods reads'), 'its level was taken away');
+  p.part('pid').sensor.targetId = core;
+
+  assert(put({}).success && p.part(core).rodBanks === undefined && p.part(core).axialNodes === undefined, 'one piece again');
+  assert(!p.build().neutronics.regions, 'simulated as one');
+  const tank = p.add('tank', { height: 12, diameter: 4, volume: Math.PI * 4 * 12 }, 30);
+  assert(!p.manager.addCoreToContainer(tank, coreFields({ diameter: 3, height: 4, axialNodes: 2 })).success, 'a core in a tank cannot be cut');
+});
+
 /** A core of the given fields in a tank of water, built. */
 function coreIn(core: Record<string, unknown>) {
   const p = plant();

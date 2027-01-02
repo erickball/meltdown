@@ -1,6 +1,7 @@
 // Component configuration definitions and dialog system
 
 import { tripListPanel } from './trip-logic-editor';
+import { rodBankPanel, rodBankProblem } from './rod-bank-editor';
 import { tripLogicProblem, type TripLogicConfig } from '../simulation/trip-logic';
 import { TRACE_MARGIN } from '../simulation/trace-heating';
 import { SEALING, leakFigures } from '../simulation/building-leakage';
@@ -312,8 +313,9 @@ export interface ComponentOption {
   name: string;
   // 'stockLines' is the warehouse's equipment list: a repeatable list of
   // { type, design?, count } rows, edited as the same array the model stores.
-  // 'tripConditions' and 'tripActions' are trip logic's two lists (trip-logic-editor.ts).
-  type: 'number' | 'text' | 'select' | 'checkbox' | 'calculated' | 'ncg' | 'stockLines' | 'tripConditions' | 'tripActions';
+  // 'tripConditions' and 'tripActions' are trip logic's two lists (trip-logic-editor.ts),
+  // 'rodBanks' a core's (rod-bank-editor.ts).
+  type: 'number' | 'text' | 'select' | 'checkbox' | 'calculated' | 'ncg' | 'stockLines' | 'tripConditions' | 'tripActions' | 'rodBanks';
   label: string;
   default: any;
   min?: number;
@@ -1157,7 +1159,14 @@ export const componentDefinitions: Record<string, {
       { name: 'burnablePoisonPcm', type: 'number', label: 'Burnable Poison Worth', default: 2000, min: 0, max: 100000, step: 100, unit: 'pcm',
         dependsOn: { field: 'autoPoison', value: false },
         help: 'Reactivity permanently held down by burnable absorbers. Too little and the rods cannot shut the core down; too much and it cannot go critical. Note: a core that starts cold loses several thousand pcm of moderator reactivity as it heats up to operating temperature, so leave extra excess if you plan a cold startup.' },
-      { name: 'controlRodBanks', type: 'number', label: 'Control Rod Banks', default: 4, min: 1, max: 10, step: 1, help: 'Number of control rod banks. Total rod worth scales with bank count (see the estimate at right): ~4 banks is PWR-like (rods alone cannot hold a cold core down - pair with boron), 8-10 banks is BWR-like (enough authority for cold shutdown on rods alone, with generous excess for the cold-to-hot reactivity swing). Each bank adds drive mechanisms, so more authority costs more.' },
+      { name: 'controlRodBanks', type: 'number', label: 'Control Rod Amount', default: 4, min: 1, max: 10, step: 1, unit: 'banks', help: 'How much control rod there is, in banks of the usual size. Total rod worth grows with it (see the estimate at right): ~4 banks is PWR-like (rods alone cannot hold a cold core down - pair with boron), 8-10 banks is BWR-like (enough authority for cold shutdown on rods alone, with generous excess for the cold-to-hot reactivity swing). Each bank adds drive mechanisms, so more authority costs more.' },
+      { name: 'axialNodes', type: 'number', label: 'Levels', default: 1, min: 1, max: 12, step: 1,
+        help: 'How many levels to cut the core into, bottom to top. With more than one level or ring, each part has its own temperatures, coolant and power, and the rods push the power away from wherever they are. Only for a core in a reactor vessel. More parts run slower, and a core cut into many takes some seconds to set up.' },
+      { name: 'radialRings', type: 'number', label: 'Rings', default: 1, min: 1, max: 6, step: 1,
+        help: 'How many rings to cut it into, from the middle outward, each with the same amount of core. The coolant of a level is shared by its rings.' },
+      { name: 'rodBanks', type: 'rodBanks', label: 'Rod Banks', default: [],
+        editSample: [{ name: 'A', travel: [0, 0.6] }, { travel: [0.4, 1], fromBelow: true }],
+        help: 'Rods that move together, and where they stand. Banks can stand among each other. This only divides up the rods; how much rod there is altogether is the Control Rod Amount above.' },
       { name: 'startupSourceNps', type: 'number', label: 'Startup Neutron Source', default: 1e9, min: 0, step: 1e8, unit: 'n/s',
         help: 'Strength of the installed startup source (a californium capsule or activated antimony-beryllium rods), in neutrons per second. ' +
           'It is what a shut-down core multiplies: fission power settles at s·E_fission·k/(1-k), so at 5 $ subcritical this default (10⁹ n/s) ' +
@@ -2312,8 +2321,13 @@ export class ComponentDialog {
 
         case 'tripConditions':
         case 'tripActions':
-          input = this.createTripListInput(option.name, option.default);
+          input = this.createListInput(option.name, option.default);
           formGroup.appendChild(tripListPanel(option.type, input as HTMLInputElement, this.dynamicChoices));
+          break;
+
+        case 'rodBanks':
+          input = this.createListInput(option.name, option.default);
+          formGroup.appendChild(rodBankPanel(input as HTMLInputElement));
           break;
 
         default: // text
@@ -3020,7 +3034,7 @@ export class ComponentDialog {
    * Create the NCG (Non-Condensible Gas) input panel.
    * Shows a button that expands to reveal partial pressure inputs for each gas species.
    */
-  private createTripListInput(name: string, list: unknown): HTMLInputElement {
+  private createListInput(name: string, list: unknown): HTMLInputElement {
     const input = document.createElement('input');
     input.type = 'hidden';
     input.id = `option-${name}`;
@@ -3498,6 +3512,15 @@ export class ComponentDialog {
       const pidError = this.validatePidConfig(properties);
       if (pidError) {
         this.showValidationError(pidError);
+        return;
+      }
+    }
+
+    if (this.currentType === 'core' && properties.axialNodes * properties.radialRings > 1) {
+      const wrong = Number.isInteger(properties.axialNodes) && Number.isInteger(properties.radialRings)
+        ? rodBankProblem(properties.rodBanks, properties.radialRings) : 'Levels and rings have to be whole numbers';
+      if (wrong) {
+        this.showValidationError(wrong);
         return;
       }
     }
@@ -4005,8 +4028,13 @@ export class ComponentDialog {
 
         case 'tripConditions':
         case 'tripActions':
-          input = this.createTripListInput(option.name, existingValue);
+          input = this.createListInput(option.name, existingValue);
           formGroup.appendChild(tripListPanel(option.type, input as HTMLInputElement, this.dynamicChoices));
+          break;
+
+        case 'rodBanks':
+          input = this.createListInput(option.name, existingValue);
+          formGroup.appendChild(rodBankPanel(input as HTMLInputElement, component.rodBanksLocked));
           break;
 
         default: // text
@@ -4263,7 +4291,7 @@ function optionValuesMatch(option: ComponentOption, submitted: any, actual: any)
   if (option.type === 'ncg') {
     return JSON.stringify(normalizeNcg(submitted)) === JSON.stringify(normalizeNcg(actual));
   }
-  if (option.type === 'tripConditions' || option.type === 'tripActions') return JSON.stringify(submitted) === JSON.stringify(actual);
+  if (option.type === 'tripConditions' || option.type === 'tripActions' || option.type === 'rodBanks') return JSON.stringify(submitted) === JSON.stringify(actual);
   if (option.type === 'stockLines') {
     return JSON.stringify(normalizeStockLines(submitted)) ===
       JSON.stringify(normalizeStockLines(actual));
