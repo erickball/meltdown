@@ -11,9 +11,10 @@ import {
   AEROSOL_DENSITY, AEROSOL_MOL_PER_KG, AEROSOL_SIGMA_G, AEROSOL_SOURCE_DIAMETER,
   BROWNIAN_SHAPE, GRAVITATIONAL_SHAPE, PARTICLES_PER_MOL, PARTICLE_CONDUCTIVITY,
   TALBOT_CM, TALBOT_CS, aerosolMass, aerosolRates,
-  clumped, countMedianDiameter, diffusiophoreticVelocity, meanFreePath, ncgMolecule,
-  scatteringKernel, settlingVelocity, slipCorrection, thermophoreticVelocity,
-  type WallFluxes,
+  clumped, countMedianDiameter, diffusiophoreticVelocity, dropCollectionEfficiency,
+  dropTerminalVelocity, MASS_MEDIAN_FACTOR, meanFreePath, ncgMolecule, scatteringKernel,
+  settlingVelocity, slipCorrection, sprayRemovalRate, thermophoreticVelocity,
+  type SprayFlux, type WallFluxes,
 } from '../src/simulation/aerosol';
 import { AerosolSizeOperator } from '../src/simulation/operators/aerosol';
 import { cloneSimulationState } from '../src/simulation/solver';
@@ -28,7 +29,7 @@ const M_CLASS = GAS_PROPERTIES.Cs.molecularWeight;
 import {
   deserializeSimulationState, mapAwareReplacer, mapAwareReviver, serializeSimulationState,
 } from '../src/simulation/serialization';
-import type { PlantComponent } from '../src/types';
+import type { Connection, PlantComponent } from '../src/types';
 
 const near = (a: number, b: number, what: string, tol = 1e-6) =>
   assert(Math.abs(a - b) <= tol * Math.max(Math.abs(a), Math.abs(b)),
@@ -389,6 +390,165 @@ test('a cold wall strips a containment faster than its floor does', () => {
   for (const s of [warm, cold]) {
     const n = s.state.flowNodes.get('tnk')!;
     near(aerosolMass(n.fluid.ncg!) + (n.deposited ? aerosolMass(n.deposited) : 0), 1e-3,
+      'nothing lost or made', 1e-9);
+  }
+});
+
+// --- Sprays -----------------------------------------------------------------
+
+/** Dry air at 300 K and 1 atm, which is what the published drop velocities
+ *  and the regulatory E/D are quoted in. */
+const AIR = { T: 300, P: 1.013e5, mu: 1.85e-5, M: 0.029 };
+const airDensity = AIR.P * AIR.M / (8.314 * AIR.T);
+const airPath = meanFreePath(AIR.T, AIR.P, AIR.mu, AIR.M);
+
+test('a drop falls at the speed its drag says, and one too big to be a drop is refused', () => {
+  // Against the standard table of terminal velocities of water drops in air
+  // at 1 atm (Gunn & Kinzer 1949, as every text reprints them)
+  const published: Array<[number, number]> = [[200e-6, 0.72], [400e-6, 1.62], [600e-6, 2.47], [1000e-6, 4.03]];
+  for (const [D, U] of published) {
+    const got = dropTerminalVelocity(D, airDensity, AIR.mu, 997);
+    console.log(`    ${(D * 1e6).toFixed(0)} um drop falls at ${got.toFixed(2)} m/s (measured ${U})`);
+    near(got, U, `terminal velocity of a ${(D * 1e6).toFixed(0)} um drop`, 0.12);
+  }
+  // A 3 mm drop is a flattened wobbling thing on another correlation, and is
+  // not what comes out of a spray nozzle
+  let refused = '';
+  try { dropTerminalVelocity(3e-3, airDensity, AIR.mu, 997); } catch (e) { refused = (e as Error).message; }
+  assert(refused.includes('Eotvos'), `a 3 mm drop should be refused, not extrapolated: got "${refused}"`);
+});
+
+test('what a drop catches is Langmuir impaction, interception and diffusion, with the gap between them', () => {
+  const D = 1000e-6, U = dropTerminalVelocity(D, airDensity, AIR.mu, 997);
+  const E = (d: number) => dropCollectionEfficiency(d, D, U, airDensity, AIR.mu, AIR.T, airPath);
+  // The regulatory value NUREG/CR-5966 p.99 quotes for 1000 um drops is
+  // E/D = 10 1/m, to be dropped to 1 1/m once 98% of the aerosol is gone -
+  // i.e. once only the fine end is left. Both have to come out of the
+  // mechanism, at the size each belongs to.
+  const micron = E(1e-6).total / D, fine = E(0.1e-6).total / D;
+  console.log(`    E/D at 1 um: ${micron.toFixed(1)} 1/m (regulatory 10); at 0.1 um: ${fine.toFixed(2)} 1/m (regulatory 1)`);
+  between(micron, 5, 20, 'E/D for a micron particle against the regulatory 10 1/m');
+  between(fine, 0.2, 2, 'E/D for what is left late against the regulatory 1 1/m');
+  // Impaction switches off below the critical Stokes number and is what
+  // makes a drop good at anything coarse
+  assert(E(0.5e-6).impaction === 0, 'a half-micron particle follows the flow round the drop');
+  assert(E(5e-6).impaction > 0.5, 'a 5 um particle cannot turn the corner at all');
+  // The Greenfield gap: a minimum between diffusion and impaction, right
+  // where a fresh release sits
+  const sizes = [0.02e-6, 0.05e-6, 0.1e-6, 0.2e-6, 0.5e-6, 1e-6, 2e-6, 5e-6];
+  const curve = sizes.map(d => E(d).total);
+  const worst = curve.indexOf(Math.min(...curve));
+  console.log(`    least well caught: ${(sizes[worst] * 1e6).toFixed(2)} um at E = ${curve[worst].toExponential(2)}`);
+  between(sizes[worst], 0.05e-6, 0.5e-6, 'the size a spray is worst at');
+  assert(curve[0] > curve[worst] && curve[curve.length - 1] > 100 * curve[worst],
+    'E rises away from the gap on both sides');
+  // Diffusion is what is left in the gap, and nothing at the coarse end
+  assert(E(0.02e-6).diffusion > E(0.02e-6).impaction + E(0.02e-6).interception,
+    'the finest particles are caught by Brownian motion');
+  assert(E(5e-6).diffusion < 1e-4 * E(5e-6).impaction, 'diffusion does nothing for a 5 um particle');
+});
+
+test('washout is the volume the drops sweep, and two headers add', () => {
+  const spray: SprayFlux = {
+    flow: 0.06, fallHeight: 30, dropDiameter: 1000e-6, rhoGas: airDensity, rhoDrop: 997,
+  };
+  const V = 50000, d = 2e-6;
+  const U = dropTerminalVelocity(spray.dropDiameter, airDensity, AIR.mu, 997);
+  const E = dropCollectionEfficiency(d, spray.dropDiameter, U, airDensity, AIR.mu, AIR.T, airPath).total;
+  const got = sprayRemovalRate(spray, d, V, AIR.mu, AIR.T, airPath);
+  near(got, 1.5 * spray.flow * spray.fallHeight * E / (spray.dropDiameter * V),
+    'lambda = 1.5 Q H E / (D V)', 1e-12);
+  console.log(`    60 l/s of 1 mm drops falling 30 m through 50000 m3: ${(got * 3600).toFixed(2)} 1/hr on 2 um`);
+  // Tens per hour on a 2 um particle, which is what a mechanistic efficiency
+  // gives and is far above the regulatory blanket value: E/D = 10 1/m stands
+  // for a whole fresh distribution, most of whose MASS is submicron, not for
+  // the coarse end where impaction has switched on.
+  between(got * 3600, 10, 60, 'the decontamination coefficient of a real containment spray, 1/hr');
+  const fresh = sprayRemovalRate(spray, AEROSOL_SOURCE_DIAMETER * MASS_MEDIAN_FACTOR, V, AIR.mu, AIR.T, airPath);
+  console.log(`    the same spray on a cloud as fresh as the fuel lets go: ${(fresh * 3600).toFixed(2)} 1/hr`);
+  assert(fresh * 3600 < 0.1 * got * 3600,
+    'a spray started on a fresh release does an order of magnitude less than on a coarsened one');
+  // The same water in smaller drops is more drops and more swept area, but
+  // not proportionally: a small drop sits nearer the viscous-flow limit,
+  // where the gas carries particles round it instead of into it. At 400 um
+  // the 2.5x in 1/D comes back as well under 2x in the rate.
+  const fine = sprayRemovalRate({ ...spray, dropDiameter: 400e-6 }, d, V, AIR.mu, AIR.T, airPath);
+  console.log(`    the same water in 400 um drops: ${(fine / got).toFixed(2)}x the rate, against 2.5x the drop count`);
+  between(fine / got, 1, 2.5, 'how much a finer spray of the same water buys');
+  // Two headers over one room: the rates add
+  const both = aerosolRates(1e-3, 1e12, V, 200, AIR.T, AIR.P, AIR.mu, AIR.M, undefined, [spray, spray]);
+  const one = aerosolRates(1e-3, 1e12, V, 200, AIR.T, AIR.P, AIR.mu, AIR.M, undefined, [spray]);
+  const none = aerosolRates(1e-3, 1e12, V, 200, AIR.T, AIR.P, AIR.mu, AIR.M);
+  near(both.massLoss - none.massLoss, 2 * (one.massLoss - none.massLoss), 'two of the same spray', 1e-12);
+  assert(one.massLoss > 20 * none.massLoss, 'a spray beats settling in a containment-sized room');
+  // And it is evaluated at the median of the distribution it depletes
+  const dg = one.dg;
+  near(one.massLoss - none.massLoss,
+    sprayRemovalRate(spray, dg * MASS_MEDIAN_FACTOR, V, AIR.mu, AIR.T, airPath),
+    'the mass goes at the mass median diameter', 1e-12);
+  near(one.numberLoss - none.numberLoss, sprayRemovalRate(spray, dg, V, AIR.mu, AIR.T, airPath),
+    'the count goes at the count median diameter', 1e-12);
+});
+
+test('a spray washes a room out, and the same water without nozzles does not', () => {
+  // The same tank, the same cold water into the top of it at the same rate:
+  // in one it leaves spray nozzles as 1 mm drops, in the other it runs out
+  // of an open pipe. Only the nozzle size differs, so only washout can.
+  const sprayed = (drops: number | undefined): Sim => {
+    const gas = {
+      id: 'tnk', type: 'tank', label: 'Containment', position: { x: 0, y: 0 }, rotation: 0, elevation: 2,
+      width: 20, height: 16, wallThickness: 0.08, fillLevel: 0, pressureRating: 25,
+      fluid: { temperature: 400, pressure: 2e5, phase: 'vapor', quality: 1, flowRate: 0 },
+      // (initialNcg is in BAR of partial pressure, as the presets write it)
+      initialNcg: { N2: 2 }, ports: [],
+    } as unknown as PlantComponent;
+    const water = {
+      id: 'rwst', type: 'tank', label: 'RWST', position: { x: 40, y: 0 }, rotation: 0, elevation: 2,
+      width: 10, height: 12, wallThickness: 0.08, fillLevel: 0.9, pressureRating: 25,
+      fluid: { temperature: 300, pressure: 3600, phase: 'two-phase', quality: 0.0001, flowRate: 0 },
+      // 6 bar of nitrogen over the water, so that five minutes of delivery
+      // barely moves its pressure. A real plant has a running pump there;
+      // what this test is about is what happens at the far end.
+      ports: [], initialNcg: { N2: 6 },
+    } as unknown as PlantComponent;
+    const sim = buildSimFromPlantJson({
+      components: [['tnk', gas], ['rwst', water]],
+      connections: [{
+        fromComponentId: 'rwst', fromPortId: 'rwst-bottom', toComponentId: 'tnk', toPortId: 'tnk-spray',
+        fromElevation: 0.5, toElevation: 15, flowArea: 0.001, length: 40, resistanceCoeff: 20,
+        toDropDiameter: drops,
+      } as Connection],
+    });
+    const node = sim.state.flowNodes.get('tnk')!;
+    const dg = AEROSOL_SOURCE_DIAMETER * 4;   // a cloud that has had time to clump
+    const massKg = 2e-3;
+    const particles = massKg / (AEROSOL_DENSITY * (Math.PI / 6) * dg ** 3 *
+      Math.exp(4.5 * Math.log(AEROSOL_SIGMA_G) ** 2));
+    node.fluid.ncg = { ...node.fluid.ncg!, Cs: massKg / M_CLASS, AeroN: particles / PARTICLES_PER_MOL };
+    sim.state.thermalNodes.get('tnk-wall')!.temperature = node.fluid.temperature;
+    return sim;
+  };
+  const withNozzles = sprayed(1000e-6), without = sprayed(undefined);
+  const pin = (state: { thermalNodes: Map<string, { temperature: number }>;
+    flowNodes: Map<string, { fluid: { temperature: number } }> }): void => {
+    // The wall follows the gas, so phoresis is not what is being measured
+    state.thermalNodes.get('tnk-wall')!.temperature = state.flowNodes.get('tnk')!.fluid.temperature;
+  };
+  run(withNozzles, 300, 0.5, pin); run(without, 300, 0.5, pin);
+  const down = (s: Sim) => {
+    const n = s.state.flowNodes.get('tnk')!;
+    return (n.deposited ? aerosolMass(n.deposited) : 0) / 2e-3;
+  };
+  const flow = (s: Sim) => Math.abs(s.state.flowConnections[0].massFlowRate);
+  console.log(`    ${flow(withNozzles).toFixed(1)} kg/s in: 5 min later ${(100 * down(withNozzles)).toFixed(1)}% ` +
+    `washed down with nozzles, ${(100 * down(without)).toFixed(1)}% without`);
+  assert(flow(withNozzles) > 1, 'the line should actually be delivering water');
+  near(flow(withNozzles), flow(without), 'the same water either way', 0.05);
+  assert(down(withNozzles) > 5 * down(without), 'the nozzles are what take the aerosol down');
+  between(down(withNozzles), 0.1, 0.95, 'how much of the cloud 5 minutes of spray takes');
+  for (const s of [withNozzles, without]) {
+    const n = s.state.flowNodes.get('tnk')!;
+    near(aerosolMass(n.fluid.ncg!) + (n.deposited ? aerosolMass(n.deposited) : 0), 2e-3,
       'nothing lost or made', 1e-9);
   }
 });

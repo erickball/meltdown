@@ -35,22 +35,29 @@
  * dense cloud coarsens in minutes and rains out, a thin one stays submicron
  * and hangs for hours, and a freshly released one starts at neither.
  *
- * WHAT IS NOT HERE YET: sprays, pool scrubbing, turbulent deposition,
- * resuspension, and any dependence of a filter's efficiency on size.
- * Deposited aerosol stays deposited.
+ *  - WASHOUT by a spray falling through the space takes mass and count onto
+ *    the drops, which land in the water below and are booked with everything
+ *    else that has settled. A spray is a line that says what size drops its
+ *    nozzles make (spraysInto, below).
+ *
+ * WHAT IS NOT HERE YET: pool scrubbing, turbulent deposition, resuspension,
+ * and any dependence of a filter's efficiency on size. Deposited aerosol
+ * stays deposited.
  */
-import type { ConvectionConnection, SimulationState } from '../types';
+import type { ConvectionConnection, FlowConnection, FlowNode, SimulationState } from '../types';
 import type { ConstraintOperator } from '../rk45-solver';
 import { emptyGasComposition, FP_CLASSES, GAS_PROPERTIES } from '../gas-properties';
 import { nodeGasVolume } from '../mixture-properties';
 import {
   AEROSOL_SOURCE_DIAMETER, aerosolMass, aerosolRates, clumped, coagulationKernel,
   countMedianDiameter, hasParticles, meanFreePath, ncgMolecule, PARTICLES_PER_MOL,
-  particleMass, seedAerosolCount, type WallFluxes,
+  particleMass, seedAerosolCount, type SprayFlux, type WallFluxes,
 } from '../aerosol';
 import {
   coldWallFluxes, makeConvectionNodeProps, vaporPropsFor, type ConvectionNodeProps,
 } from './rate-operators';
+import { nodeVoidProfile, openingAboveLevel } from './phase-profile';
+import { coolantOf } from '../coolant';
 
 /** kg of airborne aerosol above which losing its size is worth a word. */
 const WORTH_SAYING = 1e-6;
@@ -86,6 +93,66 @@ const WORTH_SAYING = 1e-6;
  * anything (the whole inventory of a 1 GW core is ~65 kg), and a node whose
  * gas is being emptied in a violent transient reaches it routinely.
  */
+/**
+ * The sprays falling into a node's vapour space: every line ending in spray
+ * nozzles (FlowConnection.from/toDropDiameter) that is DELIVERING water to
+ * this node, above its level.
+ *
+ * A line with no nozzle size on the end that is receiving is not a spray: its
+ * water runs down the wall or falls as a stream, neither of which sweeps the
+ * gas, and crediting a plain open pipe with washout would hand every leak a
+ * spray system. The flow has to be LIQUID as well - a line that has flashed
+ * is passing steam through its nozzles and not making drops of the size it
+ * was built for.
+ *
+ * The drops fall from the nozzle to the water standing below, so the fall
+ * distance is the nozzle's height over the level, and a nozzle the level has
+ * come up to sprays only with the part of it still in the gas.
+ */
+function spraysInto(
+  state: SimulationState, node: FlowNode, rhoGas: number, lines: readonly FlowConnection[],
+): SprayFlux[] | undefined {
+  let sprays: SprayFlux[] | undefined;
+  for (const conn of lines) {
+    const W = conn.massFlowRate;
+    if (!W) continue;
+    const into = W > 0 ? conn.toNodeId === node.id : conn.fromNodeId === node.id;
+    if (!into) continue;
+    const dropDiameter = (W > 0 ? conn.toDropDiameter : conn.fromDropDiameter) ?? 0;
+    if (!(dropDiameter > 0)) continue;
+    const elevation = (W > 0 ? conn.toElevation : conn.fromElevation) ?? 0;
+    const opening = (W > 0 ? conn.toOpeningHeight : conn.fromOpeningHeight) ?? 0;
+    const above = openingAboveLevel(node, elevation, opening > 0 ? opening : conn.hydraulicDiameter);
+    if (!(above > 0)) continue;
+    // How much of what is coming is WATER: the share of the offtake at the
+    // far end that stands under the level there, which is how every draw in
+    // this model is split between the phases. A spray line taking suction
+    // from a full tank is all water; one whose tank has drained is passing
+    // gas through its nozzles and making no drops at all. (The flow's own
+    // phase label is no use here - a suction a little way under a surface
+    // pulls some steam with it and is called a mixture, while still being
+    // the water a spray is made of.)
+    const source = state.flowNodes.get(W > 0 ? conn.fromNodeId : conn.toNodeId);
+    if (!source) continue;
+    const outlet = (W > 0 ? conn.fromElevation : conn.toElevation) ?? 0;
+    const mouth = (W > 0 ? conn.fromOpeningHeight : conn.toOpeningHeight) ?? 0;
+    const water = 1 - openingAboveLevel(source, outlet, mouth > 0 ? mouth : conn.hydraulicDiameter);
+    if (!(water > 0)) continue;
+    // The same level openingAboveLevel just read, so that a nozzle it calls
+    // submerged cannot also be given something to fall through
+    const p = nodeVoidProfile(node);
+    const fallHeight = Math.min(p.height, Math.max(0, elevation)) - p.level;
+    if (!(fallHeight > 0)) continue;
+    // The drops are the SOURCE's liquid, at its temperature: what is falling
+    // is what was sent, not what the room it lands in is made of.
+    const rhoDrop = coolantOf(source).saturatedLiquidDensity(source.fluid.temperature);
+    (sprays ??= []).push({
+      flow: Math.abs(W) * water * above / rhoDrop, fallHeight, dropDiameter, rhoGas, rhoDrop,
+    });
+  }
+  return sprays;
+}
+
 export class AerosolSizeOperator implements ConstraintOperator {
   name = 'AerosolSize';
   postAcceptOnly = true;
@@ -98,6 +165,10 @@ export class AerosolSizeOperator implements ConstraintOperator {
     // operator and most of a plant's surfaces face nothing airborne.
     let walls: Map<string, ConvectionConnection[]> | undefined;
     let cache: ConvectionNodeProps | undefined;
+    // The lines with spray nozzles on an end, which in most plants is none
+    // of them: found once, so that a node with a cloud in a plant with no
+    // spray system costs one empty array instead of a scan.
+    const lines = state.flowConnections.filter(c => (c.fromDropDiameter ?? 0) > 0 || (c.toDropDiameter ?? 0) > 0);
 
     for (const [id, node] of state.flowNodes) {
       if (node.isBoundary) continue;
@@ -165,7 +236,8 @@ export class AerosolSizeOperator implements ConstraintOperator {
         }
       }
       const r = aerosolRates(massKg, gas.AeroN * PARTICLES_PER_MOL, gasVolume, node.volume / height,
-        space.fluid.temperature, space.fluid.pressure, props.mu, props.M, wallFluxes);
+        space.fluid.temperature, space.fluid.pressure, props.mu, props.M, wallFluxes,
+        spraysInto(state, node, props.rho_g, lines));
       // One cloud: every class leaves at the same fractional rate, which is
       // the rate the shared size says the mass falls at.
       const fallen = -Math.expm1(-r.massLoss * dt), fell = -gas.AeroN * Math.expm1(-r.numberLoss * dt);

@@ -1554,6 +1554,11 @@ export interface Connection {
   // wide, pointing sideways. Unset = one open end.
   fromHoleDiameter?: number;    // m - at from component
   toHoleDiameter?: number;      // m - at to component
+  // The line ends in spray nozzles that break its water into drops this wide.
+  // Unset or 0 = a plain open end, whose water falls as a stream and washes
+  // nothing out of the gas it falls through.
+  fromDropDiameter?: number;    // m - at from component
+  toDropDiameter?: number;      // m - at to component
   // Flow parameters (optional, used when creating simulation)
   flowArea?: number;       // m² - cross-sectional area
   length?: number;         // m - connection length

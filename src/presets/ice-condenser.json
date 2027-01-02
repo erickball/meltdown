@@ -6816,7 +6816,8 @@
    "fromElevation": 0,
    "toElevation": 34,
    "flowArea": 0.07,
-   "length": 70
+   "length": 70,
+   "toDropDiameter": 0.001
   }
  ]
 }

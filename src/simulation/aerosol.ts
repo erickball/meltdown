@@ -157,6 +157,14 @@ export function settlingVelocity(d: number, lambda: number, mu: number): number 
 export const SETTLING_D2_MASS = Math.exp(8 * LN2_SIGMA);
 export const SETTLING_D2_NUMBER = Math.exp(2 * LN2_SIGMA);
 
+/** The MASS median diameter over the count median one (Hatch-Choate), for a
+ *  rate that is not a power of d and so has no exact moment to average over:
+ *  the spray efficiency below is evaluated at the median of whichever
+ *  distribution it is depleting - this one for the mass, the count median
+ *  itself for the count. E(d) is convex across the range a spray works in,
+ *  so taking it at a median understates what the spread actually gives. */
+export const MASS_MEDIAN_FACTOR = Math.exp(3 * LN2_SIGMA);
+
 /**
  * AGGLOMERATION. Particles collide and stick, which leaves the mass alone and
  * takes the count down:  dN/dt = -(1/2) K N^2  (N per m3).
@@ -215,8 +223,9 @@ export function clumped(n: number, kernel: number, dt: number): number {
 
 /** What a vapour space does to the aerosol it holds, per second. */
 export interface AerosolRates {
-  /** 1/s - share of the airborne MASS that leaves it, by settling onto what
-   *  is below and by phoresis onto whatever it is losing heat to. */
+  /** 1/s - share of the airborne MASS that leaves it: settling onto what is
+   *  below, phoresis onto whatever it is losing heat to, and washout by any
+   *  spray falling through it. */
   massLoss: number;
   /** 1/s - share of the COUNT that goes with it. */
   numberLoss: number;
@@ -252,14 +261,16 @@ export interface WallFluxes {
 }
 
 /**
- * Settling, phoresis and clumping in one vapour space: `massKg` of aerosol in
- * `particles` particles, filling `gasVolume` (m3) over `floorArea` (m2).
- * `walls` is what its cold surfaces are doing; leaving it out is a space with
- * no cold surface, not a space whose walls are ignored.
+ * Settling, phoresis, washout and clumping in one vapour space: `massKg` of
+ * aerosol in `particles` particles, filling `gasVolume` (m3) over `floorArea`
+ * (m2). `walls` is what its cold surfaces are doing and `sprays` what is
+ * falling through it; leaving either out is a space with no cold surface and
+ * nothing spraying into it, not one whose walls or sprays are ignored.
  */
 export function aerosolRates(
   massKg: number, particles: number, gasVolume: number, floorArea: number,
   T: number, P: number, mu: number, M: number, walls?: WallFluxes,
+  sprays?: readonly SprayFlux[],
 ): AerosolRates {
   const dg = countMedianDiameter(massKg, particles);
   const lambda = meanFreePath(T, P, mu, M);
@@ -286,9 +297,15 @@ export function aerosolRates(
     // do - the same one-sided boundary the condensation correlation has.
     return (thermo + Math.max(0, diffuso)) / gasVolume;
   };
+  // Washout is a rate already, not a velocity over a volume: it is how much
+  // of the space a second the drops sweep clean.
+  // Two headers over one room are two sprays: the efficiency is not linear
+  // in the drop size, so their rates add and their drops do not average.
+  const washout = (d: number): number => sprays
+    ? sprays.reduce((sum, s) => sum + sprayRemovalRate(s, d, gasVolume, mu, T, lambda), 0) : 0;
   return {
-    massLoss: vMass * perVolume + phoretic(dMass),
-    numberLoss: vNumber * perVolume + phoretic(dNumber),
+    massLoss: vMass * perVolume + phoretic(dMass) + washout(dg * MASS_MEDIAN_FACTOR),
+    numberLoss: vNumber * perVolume + phoretic(dNumber) + washout(dg),
     kernel: coagulationKernel(dg, lambda, mu, T),
     dg, vMass,
   };
@@ -458,4 +475,190 @@ export function diffusiophoreticVelocity(
   stefan: number, xNcg: number, sigma12: number, d: number, lambda: number,
 ): number {
   return (1 + slipCorrection(d, lambda) * sigma12 * xNcg) * stefan;
+}
+
+/**
+ * SPRAYS: WHAT A FALLING DROP TAKES OUT OF THE CLOUD IT FALLS THROUGH.
+ *
+ * A drop of diameter D falling a distance H sweeps the gas in a cylinder
+ * (pi/4) D^2 H, and catches the fraction E of the particles in it - E being
+ * defined as exactly that ratio, so that all the hydrodynamics of the flow
+ * around the drop is inside one number (NUREG/CR-5966 p.31). A spray putting
+ * Q m3/s of water into a space of volume V therefore sends
+ * Q / ((pi/6) D^3) drops a second through it, and
+ *
+ *   lambda = E (pi/4) D^2 H / V * Q / ((pi/6) D^3) = 1.5 Q H E / (D V)
+ *
+ * which is the regulatory form the report quotes (p.99): 1.5 F H (E/D) / V,
+ * with E/D recommended as 10 1/m for 1000 um drops, falling to 1 1/m once
+ * the airborne fraction is below 0.02. Those two numbers are what the
+ * mechanistic efficiency below has to reproduce, and they are what the tests
+ * check it against: the fall in E/D as the spray runs is the coarse end of
+ * the distribution being taken out first, which this model gets from its own
+ * two moments rather than from a table.
+ *
+ * THREE MECHANISMS, summed (NUREG/CR-5966 p.32-36). The report is explicit
+ * that summing them is itself an assumption and lists it among its
+ * uncertainties.
+ *
+ *  - IMPACTION. A particle with enough inertia cannot follow the gas around
+ *    the drop. Langmuir's potential-flow and viscous-flow limits, blended on
+ *    the drop's own Reynolds number. This is the mechanism that matters for
+ *    anything micron-sized, and it switches off below a critical Stokes
+ *    number: a drop in potential flow catches NOTHING by impaction below
+ *    Stk = 1/12.
+ *  - INTERCEPTION. A particle on a streamline that passes within its own
+ *    radius of the surface touches it anyway. Goes as d/D, so it is what is
+ *    left when impaction has switched off.
+ *  - DIFFUSION. Brownian motion carries the finest particles across the
+ *    streamlines, as a Sherwood number on the drop.
+ *
+ * Between impaction dying below a micron and diffusion only waking below
+ * about 0.1 um there is a minimum in E - the Greenfield gap - right where a
+ * fresh release sits (AEROSOL_SOURCE_DIAMETER is 0.2 um). A spray started
+ * early therefore does far less than its flow suggests, and gets better as
+ * the cloud coarsens: the interesting behaviour is that sprays and
+ * agglomeration work together, which this model shows because it carries a
+ * size at all.
+ *
+ * WHAT THIS LEAVES OUT. The drops are one diameter, not a distribution, and
+ * they neither evaporate nor grow; the report's own uncertainty analysis
+ * spreads the initial distribution over fine and coarse nozzle mixes. They
+ * fall at their terminal velocity from the moment they leave the nozzle
+ * (ballistic arcs out of an angled nozzle are in the report, p.40-43, and
+ * would need the nozzle's aim). Coalescence between drops is not modelled,
+ * nor is any region of the space the spray does not reach - the report
+ * carries a bypass fraction for exactly that, and here a spray washes the
+ * whole node. DIFFUSIOPHORETIC capture on the drops, as steam condenses onto
+ * them, is left out, which is what the report does too (p.65: "the
+ * contribution of this diffusiophoretic deposition late in the accident is
+ * thought to be small"), though the plant is carrying the wall version of
+ * exactly that physics. And the drops' own heat and mass transfer is not
+ * here: a spray cools a room in this model only by the cold water arriving
+ * in it, not by the drops condensing steam on the way down.
+ */
+
+/**
+ * The shape factors the report carries for non-spherical particles: `chi`
+ * the dynamic shape factor in the Stokes number, `gamma` the collision shape
+ * factor in the interception efficiency (NUREG/CR-5966 p.33-35). Both are 1
+ * for spheres, and the report's uncertainty analysis takes them up to 4 for
+ * the chain agglomerates a real aerosol is made of - an agglomerate drifts
+ * like a small particle and is intercepted like a large one. The cloud here
+ * is spherical throughout (one density, one diameter from mass and count),
+ * so both are 1, and raising them is a per-class property this model does
+ * not have yet.
+ */
+export const PARTICLE_SHAPE_CHI = 1;
+export const PARTICLE_SHAPE_GAMMA = 1;
+
+/** The uncertain constant in Langmuir's potential-flow impaction efficiency,
+ *  E = [Stk/(Stk + delta)]^2. NUREG/CR-5966 p.33 cites values between 0.25
+ *  and 0.75; 0.5 is Langmuir and Blodgett's own. */
+export const IMPACTION_DELTA = 0.5;
+
+/** Below this Stokes number a drop in potential flow catches nothing by
+ *  impaction, and between it and 0.2 the report interpolates. */
+const STK_CRITICAL = 1 / 12;
+
+/** N/m - surface tension of water, near enough over the range a containment
+ *  spray runs in, for the Eotvos number that says whether a drop still
+ *  falls as a sphere. */
+const WATER_SURFACE_TENSION = 0.06;
+
+/**
+ * m/s - terminal velocity of a liquid drop of diameter `D` in gas of density
+ * `rhoGas` and viscosity `mu`. The Best (Davies) number fixes the drag
+ * without iterating, since N_D = C_D Re^2 contains no velocity:
+ *
+ *   N_D = 4 rho_gas (rho_drop - rho_gas) g D^3 / (3 mu^2)
+ *
+ * and NUREG/CR-5966 p.26 gives Re(N_D) as three fitted branches. Drops big
+ * enough to flatten (Eotvos number over 0.5, which is about 2 mm of water in
+ * air) are a different correlation in the report and are not a spray, so
+ * asking for one is an error rather than an extrapolation.
+ */
+export function dropTerminalVelocity(D: number, rhoGas: number, mu: number, rhoDrop: number): number {
+  const eotvos = 9.81 * (rhoDrop - rhoGas) * D * D / WATER_SURFACE_TENSION;
+  if (eotvos > 0.5) {
+    throw new Error(`[Aerosol] a ${(D * 1e3).toFixed(1)} mm drop (Eotvos ${eotvos.toFixed(2)}) is past the ` +
+      `spherical-drop drag correlation, which holds to Eotvos 0.5 (~2 mm of water in air)`);
+  }
+  const N = 4 * rhoGas * (rhoDrop - rhoGas) * 9.81 * D * D * D / (3 * mu * mu);
+  const L = Math.log10(N);
+  const Re = N < 73
+    ? N / 24 - 1.7569e-4 * N ** 2 + 6.9252e-7 * N ** 3 - 2.3027e-10 * N ** 4
+    : N < 580
+      ? 10 ** (-1.7095 + 1.33438 * L - 0.11591 * L * L)
+      : 10 ** (-1.81391 + 1.34671 * L - 0.12427 * L * L + 0.006344 * L * L * L);
+  return Re * mu / (rhoGas * D);
+}
+
+/** m2/s - Brownian diffusivity of a particle of diameter `d`, Stokes-Einstein
+ *  with the slip correction (NUREG/CR-5966 p.36). */
+export function particleDiffusivity(d: number, lambda: number, mu: number, T: number): number {
+  return slipCorrection(d, lambda) * BOLTZMANN * T / (3 * Math.PI * mu * d);
+}
+
+/**
+ * The fraction of the particles of diameter `d` in the gas a drop of
+ * diameter `D` sweeps that the drop actually catches, falling at `U` m/s.
+ * Impaction plus interception plus diffusion, each blended between the
+ * viscous and potential flow limits on the drop's Reynolds number as
+ * NUREG/CR-5966 p.33-35 does.
+ */
+export function dropCollectionEfficiency(
+  d: number, D: number, U: number, rhoGas: number, mu: number, T: number, lambda: number,
+): { impaction: number; interception: number; diffusion: number; total: number } {
+  const Re = U * rhoGas * D / mu;
+  // The transition blend the report applies to impaction and interception
+  // alike: potential flow wins as the drop's Reynolds number grows.
+  const blend = (viscous: number, potential: number): number => (viscous + Re * potential / 60) / (1 + Re / 60);
+
+  // Stk = d^2 rho_p U C / (9 mu D chi) - with the slip correction, which the
+  // report carries in the diffusivity and which matters for a particle whose
+  // drag is already part-way to free-molecular.
+  const Stk = d * d * AEROSOL_DENSITY * U * slipCorrection(d, lambda)
+    / (9 * mu * D * PARTICLE_SHAPE_CHI);
+  const square = (Stk / (Stk + IMPACTION_DELTA)) ** 2;
+  const impPotential = Stk <= STK_CRITICAL ? 0
+    : Stk >= 0.2 ? square : 8.57 * square * (Stk - STK_CRITICAL);
+  const impViscous = Stk <= 1.214 ? 0
+    : (1 + 0.75 * Math.log(2 * Stk) / (Stk - 1.214)) ** -2;
+  const impaction = blend(impViscous, impPotential);
+
+  const I = PARTICLE_SHAPE_GAMMA * d / D;
+  const interception = blend(1.5 * I * I / Math.cbrt(1 + I), 3 * I);
+
+  // Sh = 2 + 0.557 Re^(1/2) Sc^(1/3) over the Peclet number, four times:
+  // the flux onto the whole sphere against what its cross-section sweeps.
+  const Sc = mu / (rhoGas * particleDiffusivity(d, lambda, mu, T));
+  const Pe = Re * Sc;
+  const diffusion = Pe > 0 ? (4 / Pe) * (2 + 0.557 * Math.sqrt(Re) * Math.cbrt(Sc)) : 0;
+
+  return { impaction, interception, diffusion, total: impaction + interception + diffusion };
+}
+
+/** What a spray is doing to the space it falls through. */
+export interface SprayFlux {
+  /** m3/s of water falling through the gas as drops. */
+  flow: number;
+  /** m it falls through that gas before it reaches the water or the floor. */
+  fallHeight: number;
+  /** m - the diameter of the drops, one size for all of them. */
+  dropDiameter: number;
+  /** kg/m3 - the gas they fall through, and the water they are made of. */
+  rhoGas: number;
+  rhoDrop: number;
+}
+
+/** 1/s at which a spray takes particles of diameter `d` out of `gasVolume`. */
+export function sprayRemovalRate(
+  spray: SprayFlux, d: number, gasVolume: number, mu: number, T: number, lambda: number,
+): number {
+  const { flow, fallHeight: H, dropDiameter: D } = spray;
+  if (!(flow > 0) || !(H > 0) || !(D > 0) || !(gasVolume > 0)) return 0;
+  const U = dropTerminalVelocity(D, spray.rhoGas, mu, spray.rhoDrop);
+  const E = dropCollectionEfficiency(d, D, U, spray.rhoGas, mu, T, lambda).total;
+  return 1.5 * flow * H * E / (D * gasVolume);
 }

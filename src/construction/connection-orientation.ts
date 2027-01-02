@@ -83,6 +83,7 @@ export function reverseConnection(conn: Connection): void {
   swap('fromPhaseTolerance', 'toPhaseTolerance');
   swap('fromOpeningHeight', 'toOpeningHeight');
   swap('fromHoleDiameter', 'toHoleDiameter');
+  swap('fromDropDiameter', 'toDropDiameter');
   if (conn.route) conn.route = conn.route.slice().reverse();
 }
 

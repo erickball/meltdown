@@ -1276,6 +1276,13 @@ export interface FlowConnection {
   // the other phase through whatever this says (pullThroughVoid).
   fromPhaseTolerance?: number;      // m - tolerance at fromNode connection
   toPhaseTolerance?: number;        // m - tolerance at toNode connection
+  /** m - the line ends in spray nozzles making drops this wide, at the `from`
+   *  end and at the `to` end. Water arriving through one of these into the
+   *  vapour space of a node falls as drops and washes aerosol out of the gas
+   *  on the way down (operators/aerosol.ts). Unset or 0 = a plain open end,
+   *  which is a stream and washes nothing. */
+  fromDropDiameter?: number;
+  toDropDiameter?: number;
 
   // Vertical extent of the offtake opening (m). A draw samples the node's
   // phase profile averaged over [elevation - h/2, elevation + h/2] instead

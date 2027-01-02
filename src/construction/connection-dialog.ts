@@ -24,6 +24,14 @@ const HOLE_TIP =
   "temperatures: small holes mix what comes in with more water on its way up, " +
   "so steam condenses sooner. Empty or 0 is a plain open end.";
 
+// Shared tooltip for the spray-nozzle inputs (edit form, both ends)
+const DROP_TIP =
+  "Set this if the line ends in spray nozzles: water arriving above a water " +
+  "level falls through the gas as drops this wide, and drops wash fission " +
+  "product aerosol out of the gas they fall through. Containment spray " +
+  "nozzles make drops of about 700-1000 um. Empty or 0 is a plain open end, " +
+  "whose water falls as a stream and washes nothing out.";
+
 // Shared tooltip for every "Absolute: x m" readout
 const ABSOLUTE_TIP =
   "Absolute elevations are measured from the map's datum (sea level on a map " +
@@ -78,6 +86,8 @@ export interface ConnectionEditResult {
   toOpeningHeight?: number;    // m
   fromHoleDiameter?: number;   // m - holes of a sparger at this end; undefined = one open end
   toHoleDiameter?: number;     // m
+  fromDropDiameter?: number;   // m - spray nozzle drops at this end; undefined = a plain open end
+  toDropDiameter?: number;     // m
 }
 
 export class ConnectionDialog {
@@ -758,15 +768,22 @@ export class ConnectionDialog {
   }
 
   private addHoleField(id: string, text: string, diameter: number | undefined): void {
+    this.addScaledField(id, text, diameter, 1000, HOLE_TIP);
+  }
+
+  /** A diameter field shown in `scale` times metres (mm, um), empty for unset. */
+  private addScaledField(
+    id: string, text: string, diameter: number | undefined, scale: number, tip: string,
+  ): void {
     const group = document.createElement('div');
     group.className = 'form-group';
     const label = document.createElement('label');
     label.textContent = text;
     label.setAttribute('for', id);
-    label.title = HOLE_TIP;
+    label.title = tip;
     const input = document.createElement('input');
-    Object.assign(input, { type: 'number', id, min: '0', step: '1', placeholder: 'open end', title: HOLE_TIP,
-      value: diameter ? String(+(diameter * 1000).toPrecision(6)) : '' });
+    Object.assign(input, { type: 'number', id, min: '0', step: '1', placeholder: 'open end', title: tip,
+      value: diameter ? String(+(diameter * scale).toPrecision(6)) : '' });
     group.append(label, input);
     this.bodyElement.appendChild(group);
   }
@@ -825,6 +842,10 @@ export class ConnectionDialog {
         const mm = parseOpening(id);
         return mm === undefined ? undefined : mm / 1000;
       };
+      const dropUm = (id: string): number | undefined => {
+        const um = parseOpening(id);
+        return um === undefined ? undefined : um / 1e6;
+      };
       if (this.currentEditCallback) {
         this.currentEditCallback({
           fromElevation,
@@ -835,6 +856,8 @@ export class ConnectionDialog {
           toOpeningHeight: parseOpening('to-opening-height'),
           fromHoleDiameter: holeMm('from-hole-mm'),
           toHoleDiameter: holeMm('to-hole-mm'),
+          fromDropDiameter: dropUm('from-drop-um'),
+          toDropDiameter: dropUm('to-drop-um'),
         });
         this.currentEditCallback = null;
       }
@@ -1044,6 +1067,7 @@ export class ConnectionDialog {
     fromOpenGroup.appendChild(fromOpenInput);
     this.bodyElement.appendChild(fromOpenGroup);
     this.addHoleField('from-hole-mm', 'From Sparger Holes (mm, 0 = open end)', connection.fromHoleDiameter);
+    this.addScaledField('from-drop-um', 'From Spray Drops (um, 0 = a stream)', connection.fromDropDiameter, 1e6, DROP_TIP);
 
     // To elevation field
     const toElevGroup = document.createElement('div');
@@ -1096,6 +1120,7 @@ export class ConnectionDialog {
     toOpenGroup.appendChild(toOpenInput);
     this.bodyElement.appendChild(toOpenGroup);
     this.addHoleField('to-hole-mm', 'To Sparger Holes (mm, 0 = open end)', connection.toHoleDiameter);
+    this.addScaledField('to-drop-um', 'To Spray Drops (um, 0 = a stream)', connection.toDropDiameter, 1e6, DROP_TIP);
 
     // Update absolute elevation displays when inputs change
     fromElevInput.addEventListener('input', () => {
