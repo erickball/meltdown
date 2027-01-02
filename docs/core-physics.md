@@ -19,7 +19,7 @@
 |---|---|---|
 | Cross sections | `neutron-data.json`, `neutron-data.ts` | 50 nuclides, 51 energy groups, by temperature and by how much else shares the space |
 | One cell | `lattice-cell.ts` | A pin and its water, a pebble and its gas, a channel in its moderator. Follows neutrons from collision to collision |
-| The whole core | `core-leakage.ts` | Stirs the cell into one material and lets it leak, with a graphite reflector if there is one |
+| The whole core | `core-leakage.ts`, `cylinderK` in `core-regions.ts` | Stirs the cell into one material and lets it leak, into whatever stands round it: diffusion in a few groups, over its height and radius |
 | A core in parts | `core-regions.ts`, `operators/region-neutronics.ts` | Diffusion in 8 groups between the levels and rings of a core that is cut into them |
 | The plant's view | `lattice.ts` | Builds the cell from the design, and keeps a table of reactivity that fills in where the plant goes |
 
@@ -63,8 +63,9 @@ Known to be off, and why:
 - **Low-enriched oxide pins in sodium, with no moderator, come out 2.5% high.** Most of the
   neutrons are then at the middle energies, where the last point is at its worst. Such a
   core is far from critical (k 0.75), and sodium is not yet a coolant in the simulator.
-- **Graphite-reflected cores come out 1% low.** A cylinder is treated as the sphere that leaks
-  as much.
+- **A bare fast core comes out low,** by 2.5% for one of 300 MW (against
+  Monte Carlo on the same 51 groups), as diffusion is at its worst at an
+  edge with nothing beyond it. With 10 cm of lead round it or more, within 0.5%.
 
 ## What it leaves out
 
@@ -75,7 +76,9 @@ Known to be off, and why:
 - **One side from the other.** Even a core in parts is alike all the way round.
 - **Xenon,** and every other fission product.
 - **Gas coolant.** Helium, CO2 and air are taken to do nothing.
-- **Expansion** of the core as it heats, which matters in fast reactors.
+- **Bowing** of fuel assemblies, and control rod drives lengthening as they warm. The rest of a
+  fast core's expansion is in (`operators/core-expansion.ts`): longer fuel, a wider core, and
+  thinner coolant round it.
 - **The reflector's own temperature,** unless the design states what it does.
 
 Two parts are choices, not results: how much of the core a bank of control rods fills

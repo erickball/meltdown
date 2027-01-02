@@ -285,22 +285,18 @@ Graphite already has exactly these. Water's stay as they are. The target is a
 Hermes-like bed that is critical, with a density coefficient of plausible size
 and sign. Lithium-6 left in the salt sets that sign, so it should be an input.
 
-**Fast spectrum: a second model**, not a patch to the first. The four-factor
-formula has no meaning without thermal fission, the fast part is a fixed
-k of 0.25, enrichment is capped at 30%, and there is no plutonium. Needed:
+**Fast spectrum: the same model (built 2027-01-02).** This plan first called for a second
+one, because the four-factor formula then in use means nothing without thermal fission. Since then
+`lattice.ts` works k out from cross sections in 51 groups, and that does for fast neutrons
+too: plutonium, the harder spectrum of a thinned coolant and a Doppler effect that fades with
+temperature come with it. What was new:
 
-- k from fuel volume fraction, fissile content, size and reflector.
-- **Doppler:** weaker in metal fuel than oxide, and varying as about 1/T.
-- **Coolant density, in two parts:** losing sodium from the middle hardens the
-  spectrum and adds reactivity; from the edges, it lets neutrons out. The core
-  grid can weight them by position. One whole-core coefficient would miss why
-  voiding is dangerous.
-- **Expansion:** fuel lengthening with its own temperature, the core spreading
-  with its support plate (inlet) and load pads (outlet), and the rod drives
-  lengthening into the core. These shut EBR-II down in 1986, and are new.
-- **A smaller delayed fraction** (about 0.0035 for plutonium*) and a generation
-  time near 1e-7 s*. The prompt-jump treatment already removes that stiffness
-  below prompt critical. Above it, the existing branch needs testing.
+- **Leakage** from a core with a reflector, by diffusion in two dimensions. A fast core loses
+  far more neutrons than a thermal one, and most of what it gets back is off the lead round it.
+- **Expansion** (`core-expansion.ts`): the fuel lengthening, the core spreading with its
+  plate and the tops of its assemblies, and the lead round it thinning. Longer rod drives,
+  which helped shut EBR-II down in 1986, are left for phase 6.
+- **Coolant density by position** needs a core cut into levels and rings, as for any core.
 
 **Dissolved-fuel salt: out of scope at first.** Precursors and decay heat would
 be carried with the liquid to every pipe and pump. So would the fission products.
@@ -369,7 +365,7 @@ something usable and its own tests.
 | 3 | **FLiBe and pebbles (built 2027-01-01).** Salt in the vessel and the pebble bed | A salt-cooled pebble reactor with a nitrate loop | ~1200 | Calibrating reactivity on thin data |
 | 4 | **Leaks that do not burn (built 2027-01-02).** Spill beds; floating pebbles; water flashing into hot salt or lead | Tube breaks and pipe breaks run on | ~1500 | Steam crossing between the two gas bookkeepings |
 | 3b | **Superheated steam from salt (built 2027-01-02).** Liquid on the once-through shell | Both salt plants at 40%, up from 24% | ~150 | Nitrate freezing on the coldest tubes |
-| 5 | **Lead and fast neutronics.** The fast model with expansion | A lead-cooled fast reactor | ~2500 | A believable fast k from geometry |
+| 5 | **Lead and fast neutronics (built 2027-01-02).** Leakage in two dimensions, expansion, steel-clad rods | A lead-cooled fast reactor | ~2500 | A believable fast k from geometry |
 | 6 | **Sodium and NaK.** Pool vessel, EM pumps, boiling, void by position | An EBR-II-like plant and its 1986 tests | ~2500 | Boiling and reactivity together |
 | 7 | **Sodium chemistry.** Water reaction, pool fire, spray fire | Steam generator leaks and sodium fires | ~1500 | Fast heat release in small gas spaces |
 | 8 | *Fuel salt (separate decision)* | | large | |
@@ -501,6 +497,36 @@ a bed takes up; running on through a doorway or down a drain; nitrate-soaked
 lagging, which burns; pebbles swept out with the salt, or landing in it; steam
 condensing where salt is cold; and two salts mixing, so a leak in
 the FLiBe plant's exchanger still stops the run. The plan view does not draw the pools.
+
+**Phase 5:** rods clad in steel stand in lead or lead-bismuth, and the preset `lfr.json` is a
+300 MWt plant built round them: lead 400 to 480 C at 26 t/s, steam at 165 bar, 40% gross. It has the
+size and temperatures of ALFRED but not its layout: one loop with a pump and a boiler, where ALFRED
+is a pool with eight of each inside.
+
+- *Its plutonium is 17%*, and ALFRED's is 22 to 28%*. The pins here are solid and at full
+  density, with no hole down the middle and no gap, and the plutonium is fresher. All of
+  that raises k; that it accounts for the whole difference has not been shown.
+- *k, checked:* infinite fast cells against OpenMC (`core-physics.md`). Leakage against a
+  Monte Carlo of our own on the same 51 groups: with half a metre of lead round the core 1.161
+  against 1.156, with 10 cm 1.042 against 1.045, bare 0.917 against 0.941. Nothing has
+  been checked against OpenMC or a real core with its lead round it.
+- *Steel* (`steel-pins.ts`) creeps and splits under the gas inside it (taken as 50 bar): in weeks at 1000 K,
+  hours at 1100 K, a minute at 1300 K, seconds at 1400 K. Melting steel or fuel in lead stops the run with a
+  message.
+- *The pump stops and the rods stay where they are:* the core warms, power settles near half, and
+  lead goes on round by itself at a fifth of the flow. Cladding peaks at about 615 C.
+- *Lead freezes at 327 C*, so the feedwater has to be hot: it comes in at 335, the last of
+  that by burning some live steam. And 165 bar rather than ALFRED's 180*, which is too near
+  the critical point for the boiler's tubes.
+
+Found on the way: a boiler shell full of salt or lead that warmed more slowly than its tubes
+was taken to be as far behind everywhere. At the feed end, that had the tubes 40 K colder
+than their own feedwater, and the lead there set. Nothing in the shell is now colder than
+the coldest thing it has touched. And a core cut into levels was filled with water whatever was in
+the vessel.
+
+Not modelled: lead dissolving steel, and the oxygen that holds it off; the assemblies bowing;
+melted fuel or steel in lead.
 
 **Left from phase 0**, when a plant can first be given another liquid: the
 factory, the construction side and the drawing still look up water. Steam made by
