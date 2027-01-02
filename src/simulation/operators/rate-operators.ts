@@ -1330,7 +1330,7 @@ export function vaporWallHeatTransfer(
   T_wall: number,
   conn?: ConvectionConnection,
   cache?: ConvectionNodeProps,
-): { total: number; sensible: number; condensation: number; natural: number; forced: number } {
+): { total: number; sensible: number; condensation: number; natural: number; forced: number; dewPoint: number } {
   const totalMassFlow = nodeThroughput(state, flowNode.id, cache?.throughput);
   const T = flowNode.fluid.temperature;
   const { k, mu, cpMass, M, Pr, rho_g, nSteam, nNcg } = vaporPropsFor(flowNode, cache);
@@ -1376,7 +1376,57 @@ export function vaporWallHeatTransfer(
     condensation: h_cond,
     natural: h_natural,
     forced: h_forced,
+    // What the latent side is priced at, so a caller turning that heat into
+    // a condensation RATE divides by the same h_fg this did.
+    dewPoint: iface.dewPoint,
   };
+}
+
+/**
+ * What a vapour space's COLD walls are taking out of it right now: sensible
+ * heat (W) and condensing steam (mol/s), summed over every convection
+ * surface below the gas temperature. This is what the two phoretic drifts
+ * ride on (aerosol.ts): the first is driven by the temperature gradient the
+ * sensible flux implies at the wall, the second by the Stefan flow the
+ * condensation draws in.
+ *
+ * Walls WARMER than the gas are left out rather than subtracted. They push
+ * particles away from themselves and evaporate rather than condense, and
+ * neither can put aerosol anywhere: a hot wall on one side of a room does
+ * not undo a cold wall on the other, it only fails to collect.
+ *
+ * The same correlations the convection pass uses, on the same cache, so the
+ * aerosol cannot be deposited by a flux the energy books never saw. It is a
+ * second evaluation of them per aerosol-bearing node, which is why the
+ * caller only asks for the nodes that have a cloud in them.
+ */
+export function coldWallFluxes(
+  state: SimulationState, node: FlowNode, space: FlowNode,
+  conns: readonly ConvectionConnection[], cache: ConvectionNodeProps,
+): { sensible: number; condensing: number } {
+  const T = space.fluid.temperature;
+  const coolant = coolantOf(space);
+  let sensible = 0, condensing = 0;
+  for (const conn of conns) {
+    const wall = state.thermalNodes.get(conn.thermalNodeId);
+    if (!wall) continue;
+    const dT = T - wall.temperature;
+    if (!(dT > 0)) continue;
+    const { vaporArea } = effectiveSurfaceAreas(conn, node);
+    if (!(vaporArea > 0)) continue;
+    const D = conn.flowHydraulicDiameter ?? conn.characteristicDiameter ?? node.hydraulicDiameter;
+    const h = vaporWallHeatTransfer(space, state, D, wall.temperature, conn, cache);
+    sensible += h.sensible * vaporArea * dT;
+    // Each wall's latent heat is turned into moles at ITS OWN dew point,
+    // which is what the coefficient was priced at. Pricing the sum at the
+    // bulk temperature instead would divide by an h_fg that goes to zero
+    // near the critical point while the flux does not.
+    if (h.condensation > 0) {
+      const perMol = coolant.heatOfVaporization(h.dewPoint) * coolant.molarMass;
+      condensing += h.condensation * vaporArea * dT / perMol;
+    }
+  }
+  return { sensible, condensing };
 }
 
 /**

@@ -9,10 +9,14 @@
 import { test, assert, report, buildSimFromPlantJson, run, type Sim } from './lib/sim-harness';
 import {
   AEROSOL_DENSITY, AEROSOL_MOL_PER_KG, AEROSOL_SIGMA_G, AEROSOL_SOURCE_DIAMETER,
-  BROWNIAN_SHAPE, GRAVITATIONAL_SHAPE, PARTICLES_PER_MOL, aerosolMass, aerosolRates,
-  clumped, countMedianDiameter, meanFreePath, settlingVelocity, slipCorrection,
+  BROWNIAN_SHAPE, GRAVITATIONAL_SHAPE, PARTICLES_PER_MOL, PARTICLE_CONDUCTIVITY,
+  TALBOT_CM, TALBOT_CS, aerosolMass, aerosolRates,
+  clumped, countMedianDiameter, diffusiophoreticVelocity, meanFreePath, ncgMolecule,
+  scatteringKernel, settlingVelocity, slipCorrection, thermophoreticVelocity,
+  type WallFluxes,
 } from '../src/simulation/aerosol';
-import { vaporPropsFor } from '../src/simulation/operators/rate-operators';
+import { coldWallFluxes, makeConvectionNodeProps, vaporPropsFor } from '../src/simulation/operators/rate-operators';
+import { R_GAS } from '../src/simulation/gas-properties';
 import { nodeGasVolume } from '../src/simulation/mixture-properties';
 import { GAS_PROPERTIES, mixtureViscosity } from '../src/simulation/gas-properties';
 
@@ -98,6 +102,18 @@ function tank(massKg: number, dg = AEROSOL_SOURCE_DIAMETER): Sim {
   node.fluid.ncg = { ...node.fluid.ncg!, Cs: massKg / M_CLASS, AeroN: particles / PARTICLES_PER_MOL };
   return sim;
 }
+/**
+ * Holds the tank's wall at the gas temperature. A wall the gas is losing heat
+ * to deposits aerosol thermophoretically, and condenses steam onto itself
+ * besides, which is the point of the phoresis tests further down - and a
+ * confound in the ones about settling, which want a tank where falling is
+ * the only way out.
+ */
+const adiabatic = (state: { thermalNodes: Map<string, { temperature: number }>;
+  flowNodes: Map<string, { fluid: { temperature: number } }> }): void => {
+  state.thermalNodes.get('tnk-wall')!.temperature = state.flowNodes.get('tnk')!.fluid.temperature;
+};
+
 const aerosolOf = (s: Sim) => {
   const n = s.state.flowNodes.get('tnk')!;
   return {
@@ -115,6 +131,7 @@ test('what settles out of a sealed space is what settles out of its own two mome
   let m = aerosolMass(node0.fluid.ncg!), n = node0.fluid.ncg!.AeroN * PARTICLES_PER_MOL;
   const step = 0.5;
   run(s, 1800, step, state => {
+    adiabatic(state);
     const node = state.flowNodes.get('tnk')!;
     const props = vaporPropsFor(node), V = nodeGasVolume(node);
     const r = aerosolRates(m, n, V, node.volume / node.height!,
@@ -135,7 +152,7 @@ test('what settles out of a sealed space is what settles out of its own two mome
 
 test('a dense cloud clumps, coarsens and rains out; a thin one lingers', () => {
   const dense = tank(0.52), thin = tank(5.2e-7);
-  run(dense, 1800, 0.5); run(thin, 1800, 0.5);
+  run(dense, 1800, 0.5, adiabatic); run(thin, 1800, 0.5, adiabatic);
   const size = (s: Sim, initial: number) => {
     const a = aerosolOf(s);
     return {
@@ -182,7 +199,7 @@ test('the classes share one cloud, and settle in proportion', () => {
   const cs = n0.fluid.ncg!.Cs;
   n0.fluid.ncg = { ...n0.fluid.ncg!, Cs: cs * 0.5, I: cs * 0.4, Te: cs * 0.1 };
   const before = { ...n0.fluid.ncg };
-  run(s, 1800, 0.5);
+  run(s, 1800, 0.5, adiabatic);
   const n = s.state.flowNodes.get('tnk')!;
   const left = (c: 'Cs' | 'I' | 'Te') => n.fluid.ncg![c] / before[c];
   console.log(`    left airborne: Cs ${(100 * left('Cs')).toFixed(2)}%, I ${(100 * left('I')).toFixed(2)}%, ` +
@@ -228,6 +245,120 @@ test('a save from before the classes comes back as caesium and iodine', () => {
   near(node.deposited!.Cs, plated, 'what had plated out came back too');
   near(node.deposited!.I, plated, 'as both its classes');
   assert(losses.length === 0, `nothing should be reported lost: ${losses.join('; ')}`);
+});
+
+// ---------------------------------------------------------------------------
+// Phoresis: what a cold wall and a condensing wall take out of the cloud
+// ---------------------------------------------------------------------------
+
+test('thermophoresis is Talbot between its two limits, and it grips what settling cannot', () => {
+  const T = 400, P = 3e5, mu = 1.5e-5, rho = 1.8, k = 0.04, M = 0.025;
+  const lambda = meanFreePath(T, P, mu, M);
+  const flux = 1000; // W/m2 of sensible heat into the wall
+  // CONTINUUM limit (Kn -> 0, slip -> 1): 2 C_s nu r/(1 + 2r) grad(ln T),
+  // with r = k_gas/k_particle. Approached from a particle much bigger than
+  // the mean free path.
+  const r = k / PARTICLE_CONDUCTIVITY;
+  const continuum = 2 * TALBOT_CS * (mu / rho) * r / (1 + 2 * r) * flux / (k * T);
+  near(thermophoreticVelocity(1e-2, lambda, mu, rho, k, T, flux), continuum,
+    'a big enough particle is at the continuum limit', 1e-3);
+  // FREE-MOLECULAR limit (Kn -> inf): the Knudsen terms dominate top and
+  // bottom and the slip correction grows as (1.257 + 0.4) Kn, leaving
+  // 2 C_s (1.657/(6 C_m)) nu grad(ln T) - no particle conductivity at all,
+  // because no gradient holds up across a particle that small.
+  const molecular = 2 * TALBOT_CS * (1.657 / (6 * TALBOT_CM)) * (mu / rho) * flux / (k * T);
+  near(thermophoreticVelocity(1e-10, lambda, mu, rho, k, T, flux), molecular,
+    'a nanometre particle is at the free-molecular limit', 2e-3);
+  // It is linear in the heat the wall is taking, which is what lets the
+  // operator hand it a whole node's worth at once
+  near(thermophoreticVelocity(1e-6, lambda, mu, rho, k, T, 2 * flux),
+    2 * thermophoreticVelocity(1e-6, lambda, mu, rho, k, T, flux), 'linear in the flux');
+  // And the point of it: below a micron it beats settling, above it loses.
+  const beats = (d: number) => thermophoreticVelocity(d, lambda, mu, rho, k, T, flux) /
+    settlingVelocity(d, lambda, mu);
+  console.log(`    thermophoresis over settling at 1 kW/m2: ` +
+    [0.1e-6, 0.3e-6, 1e-6, 3e-6].map(d => `${(1e6 * d).toFixed(1)}um ${beats(d).toFixed(1)}x`).join(', '));
+  between(beats(0.1e-6), 20, 300, '0.1 um is carried by the gradient, not by gravity');
+  between(beats(3e-6), 0.01, 0.2, '3 um falls faster than it creeps');
+});
+
+test('the scattering kernel turns the Stefan flow up in hydrogen and down in xenon', () => {
+  const lambda = 0.03e-6;
+  const of = (comp: Record<string, number>) => {
+    const m = ncgMolecule(comp as never);
+    return scatteringKernel(m.mass, m.diameter);
+  };
+  // Waldmann and Schmitt's empirical kernel: steam is LIGHTER than air, so
+  // the drift is slightly under the Stefan flow; lighter than nothing else
+  // a containment holds, so hydrogen nearly doubles it.
+  const air = of({ N2: 0.79, O2: 0.21 }), h2 = of({ H2: 1 }), xe = of({ Xe: 1 });
+  console.log(`    sigma12: air ${air.toFixed(3)}, hydrogen ${h2.toFixed(3)}, xenon ${xe.toFixed(3)}`);
+  between(air, -0.10, 0.0, 'steam/air kernel');
+  between(h2, 0.6, 0.95, 'steam/hydrogen kernel');
+  between(xe, -0.65, -0.35, 'steam/xenon kernel');
+  // Against a Stefan flow of 1, at 80% non-condensable
+  const factor = (s12: number, d: number) => diffusiophoreticVelocity(1, 0.8, s12, d, lambda);
+  between(factor(air, 0.3e-6), 0.9, 1.0, 'in air it is all but the Stefan flow itself');
+  between(factor(h2, 0.3e-6), 1.5, 2.0, 'in hydrogen it is nearly twice it');
+  assert(factor(xe, 0.3e-6) < 0.7, 'in xenon the back-diffusion eats most of it');
+});
+
+test('a condensing wall sweeps the gas it swallows, and a reversed drift deposits nothing', () => {
+  const T = 400, P = 3e5, mu = 1.5e-5, M = 0.025, V = 1000;
+  const walls: WallFluxes = {
+    sensible: 0, condensing: 10, kGas: 0.04, rhoGas: 1.8,
+    xNcg: 0, mNcg: 1e-26, sigmaNcg: 3e-10,
+  };
+  // Pure steam: the composition factor is exactly 1 (there is no
+  // non-condensable to diffuse back out), so what the cloud loses per second
+  // is exactly the share of the room's volume that condenses away.
+  const dry = aerosolRates(1e-3, 1e12, V, 20, T, P, mu, M);
+  const wet = aerosolRates(1e-3, 1e12, V, 20, T, P, mu, M, walls);
+  const swept = walls.condensing * R_GAS * T / P / V;
+  near(wet.massLoss - dry.massLoss, swept, 'the mass goes with the gas', 1e-12);
+  near(wet.numberLoss - dry.numberLoss, swept, 'and so does the count', 1e-12);
+  console.log(`    10 mol/s condensing out of 1000 m3 sweeps ${(swept * 3600).toFixed(2)} volumes/hour`);
+  // In a heavy carrier gas the back-diffusion of the non-condensables beats
+  // the flow into the wall for a small enough particle, and the drift
+  // REVERSES: the wall holds those particles off itself.
+  const xenon = scatteringKernel(131.293e-3 / PARTICLES_PER_MOL, 4.047e-10);
+  const lambda = meanFreePath(T, P, mu, M);
+  const reversed = diffusiophoreticVelocity(1, 1, xenon, 0.03e-6, lambda);
+  assert(reversed < 0, `0.03 um in pure xenon should be pushed off the wall: ${reversed.toFixed(3)}`);
+  // What a space does with that is nothing: there is no deposited mass for a
+  // negative velocity to bring back, so such a wall just fails to collect.
+  const heavy = aerosolRates(1e-9, 1e12, V, 20, T, P, mu, M,
+    { ...walls, xNcg: 1, mNcg: 131.293e-3 / PARTICLES_PER_MOL, sigmaNcg: 4.047e-10 });
+  const heavyDry = aerosolRates(1e-9, 1e12, V, 20, T, P, mu, M);
+  near(heavy.massLoss, heavyDry.massLoss, 'a reversed drift is no drift, not a negative one', 1e-12);
+});
+
+test('a cold wall strips a containment faster than its floor does', () => {
+  // The same tank twice: one whose wall is at the gas temperature and has
+  // nothing to do, one 60 K colder, condensing the steam out of it.
+  const warm = tank(1e-3), cold = tank(1e-3);
+  cold.state.thermalNodes.get('tnk-wall')!.temperature = 340;
+  const node = cold.state.flowNodes.get('tnk')!;
+  const flux = coldWallFluxes(cold.state, node, node,
+    cold.state.convectionConnections.filter(c => c.flowNodeId === 'tnk'),
+    makeConvectionNodeProps(cold.state));
+  console.log(`    cold wall takes ${(flux.sensible / 1e3).toFixed(0)} kW and ` +
+    `${flux.condensing.toFixed(1)} mol/s of steam`);
+  assert(flux.sensible > 0 && flux.condensing > 0, 'a wall 60 K under the gas both cools and condenses');
+  run(warm, 600, 0.5); run(cold, 600, 0.5);
+  const down = (s: Sim) => {
+    const n = s.state.flowNodes.get('tnk')!;
+    return (n.deposited ? aerosolMass(n.deposited) : 0) / 1e-3;
+  };
+  console.log(`    10 min later: ${(100 * down(warm)).toFixed(1)}% down on a warm wall, ` +
+    `${(100 * down(cold)).toFixed(1)}% on a cold one`);
+  between(down(warm), 0.005, 0.05, 'settling alone barely touches a submicron cloud');
+  assert(down(cold) > 8 * down(warm), 'the cold wall takes far more than the floor does');
+  for (const s of [warm, cold]) {
+    const n = s.state.flowNodes.get('tnk')!;
+    near(aerosolMass(n.fluid.ncg!) + (n.deposited ? aerosolMass(n.deposited) : 0), 1e-3,
+      'nothing lost or made', 1e-9);
+  }
 });
 
 report('aerosol');
