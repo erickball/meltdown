@@ -1950,14 +1950,17 @@ export class HeatGenerationRateOperator implements RateOperator {
             const escapedPower =
               decayPower * inventoryShare * VOLATILE_DECAY_SHARE * releasedFrac;
             if (escapedPower > 0) {
-              // Weigh by where the escaped moles actually are
+              // Weigh by where the escaped moles actually are, and keep
+              // AIRBORNE apart from PLATED OUT: they are in the same node but
+              // not in the same place, and their heat does not land in the
+              // same place either.
               let totalEscapedMoles = 0;
-              const nodeMoles: Array<[string, number]> = [];
+              const nodeMoles: Array<[string, number, number]> = [];
               for (const [fnId, fn] of state.flowNodes) {
-                const moles = (fn.fluid.ncg?.Xe ?? 0) + fpClassMoles(fn.fluid.ncg) +
-                  fpClassMoles(fn.deposited);
-                if (moles > 0 && !fn.isBoundary) nodeMoles.push([fnId, moles]);
-                if (moles > 0) totalEscapedMoles += moles;
+                const airborne = (fn.fluid.ncg?.Xe ?? 0) + fpClassMoles(fn.fluid.ncg);
+                const plated = fpClassMoles(fn.deposited);
+                if (airborne + plated > 0 && !fn.isBoundary) nodeMoles.push([fnId, airborne, plated]);
+                if (airborne + plated > 0) totalEscapedMoles += airborne + plated;
               }
               // Environment share simply leaves the plant energy balance
               totalEscapedMoles += (state.environmentalRelease?.Xe ?? 0) +
@@ -1965,13 +1968,41 @@ export class HeatGenerationRateOperator implements RateOperator {
 
               if (totalEscapedMoles > 0) {
                 deposit -= escapedPower;
-                for (const [fnId, moles] of nodeMoles) {
-                  const q = escapedPower * (moles / totalEscapedMoles);
+                const toFluid = (fnId: string, q: number): void => {
                   const existing = rates.flowNodes.get(fnId);
-                  if (existing) {
-                    existing.dEnergy += q;
-                  } else {
-                    rates.flowNodes.set(fnId, { dMass: 0, dEnergy: q });
+                  if (existing) existing.dEnergy += q;
+                  else rates.flowNodes.set(fnId, { dMass: 0, dEnergy: q });
+                };
+                for (const [fnId, airborne, plated] of nodeMoles) {
+                  const per = escapedPower / totalEscapedMoles;
+                  toFluid(fnId, per * airborne);
+                  if (!(plated > 0)) continue;
+                  // PLATED-OUT FISSION PRODUCTS HEAT WHAT THEY ARE LYING ON.
+                  // Booking their decay heat to the gas instead is what a
+                  // node with no thermal home for its deposit used to do, and
+                  // in a vessel that has blown down it is megawatts into a few
+                  // moles of steam. The split is by wetted area: what is under
+                  // water heats the water (the node's own fluid), what is in
+                  // the vapour space heats the wall it is on.
+                  const node_ = state.flowNodes.get(fnId)!;
+                  let wet = 0, dry = 0;
+                  const conns: Array<[ConvectionConnection, number]> = [];
+                  for (const conn of state.convectionConnections) {
+                    if (conn.flowNodeId !== fnId) continue;
+                    const { liquidArea, vaporArea } = effectiveSurfaceAreas(conn, node_);
+                    wet += liquidArea;
+                    if (vaporArea > 0) { dry += vaporArea; conns.push([conn, vaporArea]); }
+                  }
+                  const q = per * plated;
+                  // A node with no surface at all has nowhere else to put it.
+                  if (!(wet + dry > 0)) { toFluid(fnId, q); continue; }
+                  if (wet > 0) toFluid(fnId, q * wet / (wet + dry));
+                  for (const [conn, area] of conns) {
+                    const wall = state.thermalNodes.get(conn.thermalNodeId);
+                    if (!wall) continue;
+                    const wRates = rates.thermalNodes.get(conn.thermalNodeId) || { dTemperature: 0 };
+                    wRates.dTemperature += q * (area / (wet + dry)) / nodeHeatCapacity(wall);
+                    rates.thermalNodes.set(conn.thermalNodeId, wRates);
                   }
                 }
               }

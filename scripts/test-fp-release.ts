@@ -16,6 +16,9 @@ import {
 } from '../src/simulation/fission-products';
 import { NOBLE_MOL_PER_W } from '../src/simulation/release-log';
 import { GAS_PROPERTIES } from '../src/simulation/gas-properties';
+import {
+  HeatGenerationRateOperator, effectiveSurfaceAreas, nodeHeatCapacity,
+} from '../src/simulation/operators/rate-operators';
 
 const near = (a: number, b: number, what: string, tol = 1e-6) =>
   assert(Math.abs(a - b) <= tol * Math.max(Math.abs(a), Math.abs(b)),
@@ -165,6 +168,60 @@ test('a save from before the classes keeps the share it had let go of', () => {
   near(log.history[0].gone.Xe[0], n0 / 2, 'and what it had let go of');
   near(log.history[0].gone.Cs[0], 0.2 * log.sources[0].initial.Cs!, 'class by class');
   near(log.history[0].gone.Ce[0], 0.2 * log.sources[0].initial.Ce!, 'the refractories included');
+});
+
+test('decay heat from plated-out fission products heats what they are lying on', () => {
+  // Half the volatiles out of the fuel, all of them in one dry room: a
+  // quarter still airborne, three quarters plated on its walls. The escaped
+  // decay heat has to split the same way - the gas gets the quarter it is
+  // carrying and the walls the rest - and none of it may go missing.
+  const s = buildSimFromFile('src/presets/pwr.json');
+  const st = s.state;
+  const fuelEntry = [...st.thermalNodes].find(([, n]) => n.fissionProducts?.initial);
+  assert(fuelEntry !== undefined, 'the preset should have a fuel node with an inventory');
+  const fuel = fuelEntry![1];
+  const fp = fuel.fissionProducts!;
+  fp.inventory = Object.fromEntries(
+    Object.entries(fp.initial!).map(([sp, n]) => [sp, (n as number) / 2]));
+  st.neutronics.decayHeatPools = st.neutronics.decayHeatPools!.map(() => 1e6);
+
+  // A room with walls and no water in it, and nothing else holding aerosol
+  for (const node of st.flowNodes.values()) node.deposited = undefined;
+  const room = [...st.flowNodes.values()].find(n => !n.isBoundary
+    && st.convectionConnections.some(c => c.flowNodeId === n.id
+      && effectiveSurfaceAreas(c, n).vaporArea > 0 && effectiveSurfaceAreas(c, n).liquidArea === 0));
+  assert(room !== undefined, 'the preset should have a dry room with walls');
+  for (const other of st.flowNodes.values()) {
+    other.fluid.ncg = { ...other.fluid.ncg!, Xe: 0, Cs: 0, I: 0 };
+  }
+  const airborne = 1, plated = 3;
+  room!.fluid.ncg = { ...room!.fluid.ncg!, Cs: airborne };
+  room!.deposited = { ...room!.fluid.ncg!, Cs: plated, AeroN: 0 };
+  st.environmentalRelease = undefined;
+
+  const rates = new HeatGenerationRateOperator().computeRates(st);
+  const toGas = rates.flowNodes.get(room!.id)?.dEnergy ?? 0;
+  let toWalls = 0;
+  for (const conn of st.convectionConnections) {
+    if (conn.flowNodeId !== room!.id) continue;
+    const w = rates.thermalNodes.get(conn.thermalNodeId);
+    if (w) toWalls += w.dTemperature * nodeHeatCapacity(st.thermalNodes.get(conn.thermalNodeId)!);
+  }
+  console.log(`    escaped decay heat in ${room!.id}: ${(toGas / 1e3).toFixed(1)} kW to the gas, ` +
+    `${(toWalls / 1e3).toFixed(1)} kW to the walls`);
+  assert(toGas > 0 && toWalls > 0, 'both the gas and its walls should be warmed');
+  near(toGas / (toGas + toWalls), airborne / (airborne + plated),
+    'the gas gets the share it is carrying', 1e-6);
+  // The fuel gives up the same heat either way: plating out moves where it
+  // lands, not how much leaves.
+  const wasFuel = rates.thermalNodes.get(fuelEntry![0])!.dTemperature;
+  room!.deposited = undefined;
+  room!.fluid.ncg = { ...room!.fluid.ncg!, Cs: airborne + plated };
+  const all = new HeatGenerationRateOperator().computeRates(st);
+  near(all.flowNodes.get(room!.id)!.dEnergy, toGas + toWalls,
+    'all of it reaches the gas when none of it has plated out', 1e-9);
+  near(all.thermalNodes.get(fuelEntry![0])!.dTemperature, wasFuel,
+    'and the fuel keeps the same share either way', 1e-9);
 });
 
 report('fission product release');
