@@ -40,18 +40,26 @@
  *    else that has settled. A spray is a line that says what size drops its
  *    nozzles make (spraysInto, below).
  *
- * WHAT IS NOT HERE YET: pool scrubbing, turbulent deposition, resuspension,
- * and any dependence of a filter's efficiency on size. Deposited aerosol
- * stays deposited.
+ * One more removal mechanism is not here but next door: a line discharging
+ * under a water level loses most of its aerosol to the pool it bubbles
+ * through (ventInto, below, and the scrubbing section of aerosol.ts). That
+ * one acts on gas in transit rather than on gas sitting in a room, so it is
+ * applied where the advection is, beside the filters, in rate-operators.ts.
+ *
+ * WHAT IS NOT HERE YET: turbulent deposition, resuspension, and any
+ * dependence of a filter's efficiency on size. Deposited aerosol stays
+ * deposited.
  */
 import type { ConvectionConnection, FlowConnection, FlowNode, SimulationState } from '../types';
 import type { ConstraintOperator } from '../rk45-solver';
-import { emptyGasComposition, FP_CLASSES, GAS_PROPERTIES } from '../gas-properties';
+import {
+  ALL_GAS_SPECIES, emptyGasComposition, FP_CLASSES, GAS_PROPERTIES, R_GAS, type GasComposition,
+} from '../gas-properties';
 import { nodeGasVolume } from '../mixture-properties';
 import {
   AEROSOL_SOURCE_DIAMETER, aerosolMass, aerosolRates, clumped, coagulationKernel,
   countMedianDiameter, hasParticles, meanFreePath, ncgMolecule, PARTICLES_PER_MOL,
-  particleMass, seedAerosolCount, type SprayFlux, type WallFluxes,
+  particleMass, seedAerosolCount, bubbleDiameter, type PoolVent, type SprayFlux, type WallFluxes,
 } from '../aerosol';
 import {
   coldWallFluxes, makeConvectionNodeProps, vaporPropsFor, type ConvectionNodeProps,
@@ -109,6 +117,65 @@ const WORTH_SAYING = 1e-6;
  * distance is the nozzle's height over the level, and a nozzle the level has
  * come up to sprays only with the part of it still in the gas.
  */
+/**
+ * The pool a connection discharges into, if it opens under water: the
+ * bubbles it makes, how far they climb, and how much of each one the pool
+ * takes away as it equilibrates. `undefined` where the opening is dry.
+ *
+ * The opening's submerged SHARE comes back with it, because an opening
+ * straddling the level sends part of its gas over the top unscrubbed, the
+ * same split `arrivesAbove` makes for everything else that crosses a level.
+ */
+export function ventInto(
+  conn: FlowConnection, receiver: FlowNode, receiverAtFrom: boolean,
+  ncg: GasComposition, TGas: number, M: number, mu: number,
+): { vent: PoolVent; share: number } | undefined {
+  const elevation = (receiverAtFrom ? conn.fromElevation : conn.toElevation) ?? 0;
+  const opening = (receiverAtFrom ? conn.fromOpeningHeight : conn.toOpeningHeight) ?? 0;
+  const share = 1 - openingAboveLevel(receiver, elevation, opening > 0 ? opening : conn.hydraulicDiameter);
+  if (!(share > 0)) return undefined;
+  const depth = nodeVoidProfile(receiver).level - elevation;
+  if (!(depth > 0)) return undefined;
+
+  // The pool is the water, which in a vessel that carries a level is the
+  // lower region's and not the node average's.
+  const pool = receiver.layers?.at.lower.state?.temperature ?? receiver.fluid.temperature;
+  const coolant = coolantOf(receiver);
+  const rhoLiquid = coolant.saturatedLiquidDensity(pool);
+  const sigma = coolant.surfaceTension(pool);
+  const pressure = receiver.fluid.pressure + rhoLiquid * 9.81 * depth;
+
+  // WHAT THE POOL TAKES OFF THE BUBBLE AS IT EQUILIBRATES. The bubble
+  // leaves at the pool's temperature holding only the steam saturation
+  // allows; everything else condenses onto the inside of its own wall,
+  // which sweeps inward past the particles. The share of the volume that
+  // goes is the share of the particles collected. A pool already boiling at
+  // this depth takes no steam at all, and then only the cooling shrinks the
+  // bubble - or nothing does, if the gas arrives colder than the water.
+  const saturation = coolant.saturationPressure(pool);
+  let steam = 0, other = 0;
+  for (const species of ALL_GAS_SPECIES) {
+    if (species === 'H2O') steam += ncg[species]; else other += ncg[species];
+  }
+  const moles = steam + other;
+  if (!(moles > 0) || !(TGas > 0)) return undefined;
+  const left = pressure > saturation ? other * saturation / (pressure - saturation) : steam;
+  const shrink = 1 - ((left + other) * pool) / (moles * TGas);
+
+  const orifice = ((receiverAtFrom ? conn.fromHoleDiameter : conn.toHoleDiameter) || conn.hydraulicDiameter);
+  const rhoGas = pressure * M / (R_GAS * pool);
+  return {
+    share,
+    vent: {
+      depth, shrink, pressure, rhoLiquid, sigma, rhoGas, mu,
+      bubble: bubbleDiameter(orifice, sigma, rhoLiquid, rhoGas),
+      muLiquid: coolant.liquidViscosity(pool),
+      T: pool,
+      lambda: meanFreePath(pool, pressure, mu, M),
+    },
+  };
+}
+
 function spraysInto(
   state: SimulationState, node: FlowNode, rhoGas: number, lines: readonly FlowConnection[],
 ): SprayFlux[] | undefined {

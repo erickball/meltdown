@@ -662,3 +662,182 @@ export function sprayRemovalRate(
   const E = dropCollectionEfficiency(d, D, U, spray.rhoGas, mu, T, lambda).total;
   return 1.5 * flow * H * E / (D * gasVolume);
 }
+
+// =============================================================================
+// POOL SCRUBBING: WHAT A BUBBLE LEAVES BEHIND IN THE WATER IT RISES THROUGH
+// =============================================================================
+//
+// Gas that comes out of a pipe under a water level has to cross the pool as
+// bubbles, and what it carries is mostly not with it when it surfaces. This
+// is the single largest removal mechanism a BWR has: NUREG/CR-6153 puts the
+// decontamination factor of a suppression pool at 20 to 100, against 2 or 3
+// for the rise alone. The two halves are quite different, and the report is
+// emphatic that the bigger one is not the one people model:
+//
+//   - EQUILIBRATION. A bubble arrives hot and full of steam and leaves at
+//     the pool's temperature carrying only what saturation holds. The rest
+//     condenses, and the bubble collapses onto its own contents. The wall
+//     sweeps inward past particles that cannot diffuse out of its way (a
+//     particle's diffusivity is five orders below a molecule's), so it
+//     collects every one it passes, and the share it collects is simply the
+//     share of the volume that goes. This is the term that makes a
+//     suppression pool worth having, it does not care how deep the pool is,
+//     and it switches off when the pool is hot enough to stop condensing -
+//     which is why a saturated pool late in an accident scrubs so badly.
+//
+//   - RISE. Over the remaining volume, sedimentation and Brownian diffusion
+//     put particles on the bubble wall as it climbs. This is the part that
+//     scales with depth, and the report's own correlation makes it a factor
+//     of about 2 per 1.5 m.
+//
+// Against both of these the bubble is expanding as the hydrostatic head
+// comes off, so water evaporates into it and the outward flow pushes
+// particles back off the wall. The report names that as the main resistance
+// to decontamination during rise.
+//
+// WHAT IS NOT HERE. Inertial deposition from the circulation vortex inside
+// the bubble: the report gives it only for an oblate ellipsoid of
+// eccentricity E, and that expression goes negative below E = 1.25 and
+// diverges as the bubble becomes spherical, so it cannot be evaluated for
+// the near-spherical bubbles a sparger makes, and E itself is a parameter
+// this model has no way to set. Leaving it out understates removal between
+// about 0.2 and 2 um, where it is the mechanism that fills the gap between
+// diffusion and settling. The rise coefficient here bottoms out at 0.42 1/m
+// against the 0.445 1/m the report's own Monte Carlo correlates for depth,
+// so whatever the uncounted inertial term contributes at the sizes that
+// actually survive, it is not large. Also absent: bubble oscillation
+// capture, breakup and coalescence on the way up, the plume of water a
+// bubble swarm drags along with it (which carries bubbles up faster and so
+// removes less), dissolution of CO2 and the like into the water, and the
+// one percent of the discharge the report allows to bypass the pool
+// altogether.
+
+/**
+ * m - the volume-equivalent diameter of the bubble an orifice of diameter
+ * `orifice` makes, from the balance that detaches it: buoyancy on the
+ * bubble against surface tension round the hole,
+ *
+ *   (pi/6) D^3 g (rho_l - rho_g) = pi orifice sigma
+ *
+ * This is the low-flow limit. At high flow the gas arrives faster than
+ * buoyancy can carry bubbles away and they come off larger (the report's
+ * chapter on bubble formation is mostly about that regime), so a vent
+ * running hard scrubs somewhat worse than this says.
+ */
+export function bubbleDiameter(orifice: number, sigma: number, rhoLiquid: number, rhoGas: number): number {
+  return Math.cbrt(6 * sigma * orifice / (9.81 * (rhoLiquid - rhoGas)));
+}
+
+/**
+ * m/s - the rise velocity of a bubble of volume-equivalent diameter `D`
+ * through water, by the correlation NUREG/CR-6153 p.131 adopts for
+ * CONTAMINATED liquid, which is what a suppression pool is from the first
+ * minute of an accident. Clean water lets a 2 mm bubble run away to nearly
+ * 40 cm/s; contaminated water holds the whole range from 2 mm up to a
+ * plateau near 23 cm/s, which is what the data show.
+ */
+export function bubbleRiseVelocity(
+  D: number, rhoLiquid: number, muLiquid: number, sigma: number, rhoGas: number,
+): number {
+  const dRho = rhoLiquid - rhoGas;
+  const morton = 9.81 * muLiquid ** 4 * dRho / (rhoLiquid * rhoLiquid * sigma ** 3);
+  const eotvos = 9.81 * dRho * D * D / sigma;
+  // muLiquid in poise, as the correlation is written
+  const H = (4 / 3) * eotvos * morton ** -0.149 * ((muLiquid * 10) / 0.009) ** -0.14;
+  // Past H = 1000 the bubble is a spherical cap and rises as sqrt(g D)
+  if (H > 1000) return 0.735 * Math.sqrt(9.81 * D);
+  const J = H <= 59.3 ? 0.94 * H ** 0.757 : 3.42 * H ** 0.441;
+  return muLiquid / (rhoLiquid * D) * morton ** -0.149 * (J - 0.857);
+}
+
+/** A discharge that opens under a water level, and the bubbles it makes. */
+export interface PoolVent {
+  /** m of water standing over the opening. */
+  depth: number;
+  /** m - volume-equivalent diameter of the bubbles. */
+  bubble: number;
+  /**
+   * 0-1, the share of the bubble's volume the pool takes away as it cools
+   * and condenses what saturation will not hold. 0 where the pool is too
+   * hot to take any, and the bubble instead grows.
+   */
+  shrink: number;
+  /** Pa at the opening, which sets how fast the bubble expands on the way up. */
+  pressure: number;
+  /** kg/m3, Pa s, N/m - the water it rises through. */
+  rhoLiquid: number;
+  muLiquid: number;
+  sigma: number;
+  /** The gas in the bubble: density, viscosity, temperature, mean free path. */
+  rhoGas: number;
+  mu: number;
+  T: number;
+  lambda: number;
+}
+
+/**
+ * m/s each - what puts a particle of diameter `d` on the wall of a bubble of
+ * diameter `D` rising at `U`, and what takes it off again.
+ *
+ * Settling is the particle's own terminal velocity. Diffusion is Fuchs'
+ * result for a bubble whose gas circulates (NUREG/CR-6153 p.206): over the
+ * time the internal vortex carries a particle across the face of the bubble
+ * it random-walks a distance sqrt(D t / pi), and everything within that of
+ * the wall is taken, which gives V = 0.865 (D_diff U / D_B)^(1/2). The
+ * report is candid that this derivation is peculiar and that the
+ * alternatives (Kronig-Brink, stagnant gas) give several times less; it is
+ * the one in general use.
+ *
+ * `expansion` is the outward Stefan flow of water evaporating into the
+ * bubble as the head comes off it, which every mechanism has to push
+ * against. Each is net of it: how the three should be summed at all is one
+ * of the report's own listed uncertainties (NUREG/CR-6153 p.298), since
+ * diffusion is a boundary-layer sweep rather than a velocity racing the
+ * other two, and charging the outward flow against both of them in turn is
+ * the pessimistic reading of it.
+ */
+export function bubbleDepositionVelocities(
+  vent: PoolVent, d: number,
+): { settling: number; diffusion: number; expansion: number } {
+  const { bubble: D, mu, T, lambda } = vent;
+  const U = bubbleRiseVelocity(D, vent.rhoLiquid, vent.muLiquid, vent.sigma, vent.rhoGas);
+  const settling = settlingVelocity(d, lambda, mu);
+  const diffusion = 0.8650 * Math.sqrt(particleDiffusivity(d, lambda, mu, T) * U / D);
+  // The bubble's volume goes as 1/P and the head falls at rho g U, so the
+  // wall moves out at (D/6)(rho_l g U / P) and the gas with it.
+  const expansion = (D / 6) * vent.rhoLiquid * 9.81 * U / vent.pressure;
+  // Where the outward flow is the faster, nothing lands. That is the
+  // evaporation the report names as the resistance to decontamination
+  // during rise, not a floor put under the arithmetic.
+  return {
+    settling: Math.max(0, settling - expansion),
+    diffusion: Math.max(0, diffusion - expansion),
+    expansion,
+  };
+}
+
+/**
+ * 1/m of rise at which a bubble of this size loses particles of diameter
+ * `d`. Each mechanism is its deposition velocity over the area it actually
+ * deposits on, divided by the volume that drains and the speed of the
+ * climb: settling lands on the bubble's lower face alone, so it is
+ * 1.5 J / (D U), while diffusion works over the whole surface and is
+ * 6 V / (D U) (NUREG/CR-6153 p.206, p.211).
+ */
+export function bubbleRemovalCoefficient(vent: PoolVent, d: number): number {
+  const U = bubbleRiseVelocity(vent.bubble, vent.rhoLiquid, vent.muLiquid, vent.sigma, vent.rhoGas);
+  const v = bubbleDepositionVelocities(vent, d);
+  return (1.5 * v.settling + 6 * v.diffusion) / (vent.bubble * U);
+}
+
+/**
+ * 0-1, the share of particles of diameter `d` a pool takes out of the gas
+ * that sparges through it: what the collapse takes as the bubble
+ * equilibrates, and then what the rise takes off the remainder.
+ */
+export function poolScrubbedFraction(vent: PoolVent, d: number): number {
+  if (!(vent.depth > 0) || !(vent.bubble > 0)) return 0;
+  const left = (1 - Math.max(0, Math.min(1, vent.shrink)))
+    * Math.exp(-bubbleRemovalCoefficient(vent, d) * vent.depth);
+  return 1 - left;
+}

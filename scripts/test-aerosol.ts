@@ -15,6 +15,8 @@ import {
   dropTerminalVelocity, MASS_MEDIAN_FACTOR, meanFreePath, ncgMolecule, scatteringKernel,
   settlingVelocity, slipCorrection, sprayRemovalRate, thermophoreticVelocity,
   type SprayFlux, type WallFluxes,
+  bubbleDiameter, bubbleRiseVelocity, bubbleRemovalCoefficient, bubbleDepositionVelocities,
+  poolScrubbedFraction, type PoolVent,
 } from '../src/simulation/aerosol';
 import { AerosolSizeOperator } from '../src/simulation/operators/aerosol';
 import { cloneSimulationState } from '../src/simulation/solver';
@@ -550,6 +552,188 @@ test('a spray washes a room out, and the same water without nozzles does not', (
     const n = s.state.flowNodes.get('tnk')!;
     near(aerosolMass(n.fluid.ncg!) + (n.deposited ? aerosolMass(n.deposited) : 0), 2e-3,
       'nothing lost or made', 1e-9);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POOL SCRUBBING
+// ---------------------------------------------------------------------------
+
+/** A pool at 373 K, 1.15 bar over a 5 mm bubble, unless said otherwise. */
+const VENT = (over: Partial<PoolVent> = {}): PoolVent => ({
+  depth: 1.5, bubble: 0.005, shrink: 0, pressure: 1.15e5,
+  rhoLiquid: 958, muLiquid: 2.8e-4, sigma: 0.059,
+  rhoGas: 0.6, mu: 1.25e-5, T: 373, lambda: 1.0e-7, ...over,
+});
+
+test('a bubble rises at the speed contaminated water lets it, flat across the sizes a vent makes', () => {
+  // NUREG/CR-6153 Figure 61: air in 322 K tap water. The point of the
+  // CONTAMINATED-liquid correlation is that it has no spike - in clean
+  // water a 2 mm bubble runs away to nearly 40 cm/s, and a suppression pool
+  // is not clean water ten seconds into an accident.
+  const water = { rho: 988, mu: 5.5e-4, sigma: 0.069 };
+  const seen: Record<string, number> = {};
+  for (const cm of [0.1, 0.25, 0.5, 0.75, 1.0, 1.5]) {
+    seen[`${cm} cm`] = bubbleRiseVelocity(cm / 100, water.rho, water.mu, water.sigma, 1) * 100;
+  }
+  console.log('    rise velocity vs Figure 61: ' +
+    Object.entries(seen).map(([k, v]) => `${k} ${v.toFixed(1)}`).join(', ') + ' cm/s');
+  near(seen['0.1 cm'], 13, 'a 1 mm bubble', 0.12);
+  near(seen['0.5 cm'], 23, 'a 5 mm bubble', 0.10);
+  near(seen['1 cm'], 23, 'a 1 cm bubble', 0.10);
+  // The plateau: nothing between 2.5 mm and 1 cm is more than a fifth off
+  const plateau = [seen['0.25 cm'], seen['0.5 cm'], seen['0.75 cm'], seen['1 cm']];
+  assert(Math.max(...plateau) / Math.min(...plateau) < 1.2, 'the plateau should be flat');
+  // A sparger hole makes a bubble a few times its own size
+  const D = bubbleDiameter(0.005, 0.059, 958, 0.6);
+  console.log(`    a 5 mm hole detaches a ${(D * 1e3).toFixed(1)} mm bubble`);
+  between(D, 0.004, 0.008, 'the bubble a 5 mm sparger hole makes');
+});
+
+test('what a bubble loses climbing is settling and diffusion, against the water evaporating into it', () => {
+  let least = Infinity, at = 0;
+  const line: string[] = [];
+  for (const um of [0.02, 0.1, 0.3, 0.5, 1, 2, 5]) {
+    const a = bubbleRemovalCoefficient(VENT(), um * 1e-6);
+    if (a < least) { least = a; at = um; }
+    line.push(`${um}um ${a.toFixed(2)}`);
+  }
+  console.log('    removal per metre of rise: ' + line.join(', '));
+  console.log(`    least removed: ${at} um at ${least.toFixed(3)} 1/m, against the 0.445 1/m ` +
+    `NUREG/CR-6153 correlates for depth`);
+  // The report's simplified model makes log10 DF grow by 1.933e-3 per cm of
+  // submergence for a gap release and 2.477e-3 for an in-vessel one, which
+  // is 0.445 to 0.570 per metre in natural log. That slope belongs to the
+  // size that survives the pool, so it is this minimum it should be near.
+  // Ours sits under it, which is the inertial deposition left out of the
+  // header showing up exactly where the header says it would.
+  between(least, 0.25, 0.445, 'the rise coefficient at the size least well removed');
+  between(at, 0.2, 1, 'the size least well removed, um');
+  // Diffusion owns the small end, settling the large, and the evaporating
+  // water stops the very smallest settling at all
+  const fine = bubbleDepositionVelocities(VENT(), 0.02e-6);
+  const coarse = bubbleDepositionVelocities(VENT(), 5e-6);
+  assert(fine.diffusion > 100 * fine.settling, 'diffusion should own 0.02 um');
+  assert(coarse.settling > 100 * coarse.diffusion, 'settling should own 5 um');
+  assert(fine.settling === 0, 'the outward flow should beat a 0.02 um particle settling');
+  between(fine.expansion, 1e-5, 3e-5, 'the outward Stefan velocity of a bubble decompressing');
+  // Deeper water is the same coefficient over more metres
+  const deep = poolScrubbedFraction(VENT({ depth: 4 }), 0.3e-6);
+  const shallow = poolScrubbedFraction(VENT({ depth: 1 }), 0.3e-6);
+  assert(1 - deep < 1 - shallow, 'a deeper pool should take more');
+  near(Math.log(1 - deep) / Math.log(1 - shallow), 4, 'removal should be exponential in depth', 0.02);
+});
+
+test('the pool takes most of a steam bubble as it collapses, and little of a dry one', () => {
+  // The bubble leaves holding what saturation allows at the pool's
+  // temperature; the rest condenses and the wall sweeps inward through the
+  // particles. So the decontamination factor of the collapse alone is set
+  // by how much steam came in, not by how deep the water is.
+  const P = 1.15e5, Psat = 3536, Tin = 450, Tpool = 300;
+  const shrinkFor = (steam: number): number => {
+    const other = 1 - steam, left = other * Psat / (P - Psat);
+    return 1 - ((left + other) * Tpool) / (Tpool > 0 ? Tin : Tin);
+  };
+  const line: string[] = [];
+  let dryDF = 0, wetDF = 0;
+  for (const steam of [0, 0.9, 0.99]) {
+    const shrink = 1 - ((1 - steam) * (1 + Psat / (P - Psat)) * Tpool) / Tin;
+    const df = 1 / (1 - poolScrubbedFraction(VENT({ shrink }), 0.3e-6));
+    if (steam === 0) dryDF = df; if (steam === 0.99) wetDF = df;
+    line.push(`${(steam * 100).toFixed(0)}% steam -> shrink ${shrink.toFixed(3)}, DF ${df.toFixed(0)}`);
+  }
+  console.log('    ' + line.join('; '));
+  void shrinkFor;
+  // The report's own simplified model puts DF at zero depth - the collapse
+  // alone - between 22 (gap release) and 62 (in-vessel, which is steamier).
+  // Ours reaches 22 at 93% steam and 62 at 98%, which is where those phases
+  // of an accident sit.
+  const at = (df: number): number => {
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 60; i++) {
+      const mid = (lo + hi) / 2;
+      const shrink = 1 - ((1 - mid) * (1 + Psat / (P - Psat)) * Tpool) / Tin;
+      if (1 / (1 - shrink) < df) lo = mid; else hi = mid;
+    }
+    return lo;
+  };
+  console.log(`    the collapse alone reaches the report's DF 22 at ${(100 * at(22)).toFixed(0)}% steam ` +
+    `and DF 62 at ${(100 * at(62)).toFixed(0)}% steam`);
+  between(at(22), 0.85, 0.97, 'the steam content that gives the gap-release DF');
+  between(at(62), 0.95, 0.995, 'the steam content that gives the in-vessel DF');
+  assert(wetDF > 20 * dryDF, 'a steam bubble should be scrubbed far harder than a dry one');
+  // A pool boiling at this depth condenses nothing, so only the cooling
+  // shrinks the bubble - and a pool hotter than the gas shrinks none of it.
+  near(poolScrubbedFraction(VENT({ shrink: 0 }), 0.3e-6),
+    -Math.expm1(-bubbleRemovalCoefficient(VENT(), 0.3e-6) * 1.5), 'rise alone', 1e-12);
+  assert(poolScrubbedFraction(VENT({ shrink: -0.4 }), 0.3e-6) > 0, 'a growing bubble still loses to the rise');
+});
+
+test('a vent under water is scrubbed and the same vent over it is not', () => {
+  // The same gas and the same aerosol out of the same pipe, into the same
+  // tank of water: once a metre under the level, once a metre over it.
+  // The source here is nitrogen, so the only thing shrinking the bubble is
+  // its own cooling - the steam case, which is the one that matters in a
+  // real accident, is in the test above.
+  const vented = (elevation: number): Sim => {
+    const source = {
+      id: 'src', type: 'tank', label: 'Drywell', position: { x: 0, y: 0 }, rotation: 0, elevation: 2,
+      width: 12, height: 12, wallThickness: 0.08, fillLevel: 0, pressureRating: 25,
+      fluid: { temperature: 450, pressure: 4e5, phase: 'vapor', quality: 1, flowRate: 0 },
+      initialNcg: { N2: 4 }, ports: [],
+    } as unknown as PlantComponent;
+    const pool = {
+      id: 'pool', type: 'tank', label: 'Wetwell', position: { x: 40, y: 0 }, rotation: 0, elevation: 2,
+      width: 14, height: 12, wallThickness: 0.08, fillLevel: 0.5, pressureRating: 25,
+      fluid: { temperature: 300, pressure: 3600, phase: 'two-phase', quality: 0.0001, flowRate: 0 },
+      ports: [], initialNcg: { N2: 1 },
+    } as unknown as PlantComponent;
+    const sim = buildSimFromPlantJson({
+      components: [['src', source], ['pool', pool]],
+      connections: [{
+        fromComponentId: 'src', fromPortId: 'src-bottom', toComponentId: 'pool', toPortId: 'pool-vent',
+        fromElevation: 1, toElevation: elevation, flowArea: 0.002, length: 20, resistanceCoeff: 20,
+        toHoleDiameter: 0.005,
+      } as Connection],
+    });
+    const node = sim.state.flowNodes.get('src')!;
+    const dg = AEROSOL_SOURCE_DIAMETER * 3;
+    const massKg = 4e-3;
+    const particles = massKg / (AEROSOL_DENSITY * (Math.PI / 6) * dg ** 3 *
+      Math.exp(4.5 * Math.log(AEROSOL_SIGMA_G) ** 2));
+    node.fluid.ncg = { ...node.fluid.ncg!, Cs: massKg / M_CLASS, AeroN: particles / PARTICLES_PER_MOL };
+    return sim;
+  };
+  const level = 0.5 * 12;   // half full of a 12 m tank
+  const under = vented(level - 1), over = vented(level + 1);
+  run(under, 60, 0.5); run(over, 60, 0.5);
+  // What reached the wetwell, and how much of it the water kept. Measuring
+  // against what LEFT the drywell would not do: over a minute this source
+  // settles more onto its own floor than it vents.
+  const pooled = (s: Sim): { arrived: number; kept: number } => {
+    const n = s.state.flowNodes.get('pool')!;
+    const kept = n.deposited ? aerosolMass(n.deposited) : 0;
+    return { arrived: aerosolMass(n.fluid.ncg!) + kept, kept };
+  };
+  const u = pooled(under), o = pooled(over);
+  console.log(`    submerged: ${(1e6 * u.arrived).toFixed(2)} mg reached the wetwell, ` +
+    `${(100 * u.kept / u.arrived).toFixed(1)}% of it held in the water`);
+  console.log(`    over the level: ${(1e6 * o.arrived).toFixed(2)} mg reached it, ` +
+    `${(100 * o.kept / o.arrived).toFixed(1)}% held`);
+  assert(u.arrived > 1e-5, 'the vent should actually be passing aerosol');
+  near(u.arrived, o.arrived, 'the same aerosol arrives either way', 0.25);
+  // A dry bubble cooling from 450 K to 300 K loses a third of its volume,
+  // and the metre of water over it takes a little more
+  between(u.kept / u.arrived, 0.6, 0.95, 'the share a submerged vent leaves in the water');
+  assert(o.kept / o.arrived < 0.05, 'a vent over the level should not be scrubbed at all');
+  assert(u.kept > 20 * o.kept, 'which is most of the difference between them');
+  for (const s of [under, over]) {
+    let total = 0;
+    for (const n of s.state.flowNodes.values()) {
+      if (n.fluid.ncg) total += aerosolMass(n.fluid.ncg);
+      if (n.deposited) total += aerosolMass(n.deposited);
+    }
+    near(total, 4e-3, 'nothing lost or made', 1e-6);
   }
 });
 

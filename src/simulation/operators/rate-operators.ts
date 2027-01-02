@@ -51,7 +51,11 @@ import {
 } from '../fission-products';
 import { sicDamageRate, trisoFailedFraction, type TrisoKernel } from '../triso';
 import { traceDemand } from '../trace-heating';
-import { AEROSOL_MOL_PER_KG } from '../aerosol';
+import {
+  AEROSOL_MOL_PER_KG, aerosolMass, countMedianDiameter, hasParticles, MASS_MEDIAN_FACTOR,
+  PARTICLES_PER_MOL, poolScrubbedFraction,
+} from '../aerosol';
+import { ventInto } from './aerosol';
 import {
   totalMoles,
   totalMass as ncgTotalMass,
@@ -2975,6 +2979,27 @@ export class FlowRateOperator implements RateOperator {
     // (Cp - internal energy plus flow work, like the water above).
     const gasFlow = absMassFlow - waterFlow;
     const filtered = filterShare(conn);
+    // POOL SCRUBBING. Gas leaving this line under a water level has to cross
+    // that water as bubbles, and a bubble arrives at the surface holding
+    // very little of what went into it: what condenses out of it on the way
+    // in collapses the wall onto its own contents, and what is left loses
+    // more to settling and diffusion over the climb (aerosol.ts). It is the
+    // largest removal mechanism a BWR has. The aerosol it takes is booked to
+    // the RECEIVER, whose pool now holds it - unlike a filter, which stands
+    // in the room the gas is leaving and keeps what it catches there.
+    let scrubMass = 0, scrubCount = 0;
+    if (gasFlow > 0 && upNcg && aerosolMass(upNcg) > 0 && hasParticles(upNcg)) {
+      const vented = ventInto(conn, receiver, !fromEnd, upNcg,
+        TGas, gasMassInSpace / totalMoles(upNcg), vaporPropsFor(upstreamNode).mu);
+      if (vented) {
+        const dg = countMedianDiameter(aerosolMass(upNcg), upNcg.AeroN * PARTICLES_PER_MOL);
+        // The mass goes at the median of the distribution it depletes and
+        // the count at its own, as everywhere else the removal is a
+        // function of size.
+        scrubMass = vented.share * poolScrubbedFraction(vented.vent, dg * MASS_MEDIAN_FACTOR);
+        scrubCount = vented.share * poolScrubbedFraction(vented.vent, dg);
+      }
+    }
     let gasEnergyFlow = 0;
     if (gasFlow > 0 && gasMassInSpace > 0 && upNcg) {
       if (!upRates.dNcg) {
@@ -2996,10 +3021,16 @@ export class FlowRateOperator implements RateOperator {
         if (caught > 0 && isFissionProductClass(species)) {
           (upRates.dDeposited ??= emptyGasComposition())[species] += caught;
         }
+        // What the filter let through, the pool takes its share of
+        const scrubbed = isAerosolSpecies(species)
+          ? (molesTransferred - caught) * (species === 'AeroN' ? scrubCount : scrubMass) : 0;
+        if (scrubbed > 0 && isFissionProductClass(species)) {
+          (downRates.dDeposited ??= emptyGasComposition())[species] += scrubbed;
+        }
         totalMolesTransferred += molesTransferred;
         // Steam over salt or metal, coming where steam is the room's water
         if (species === 'H2O' && meets === 'spill') steamIn = molesTransferred * GAS_PROPERTIES.H2O.molecularWeight;
-        else downRates.dNcg[species] += molesTransferred - caught;
+        else downRates.dNcg[species] += molesTransferred - caught - scrubbed;
       }
 
       // Bill the gas at the temperature its energy is booked at - the mixture
