@@ -80,6 +80,44 @@ test('metal fuel melts as metal, oxide as oxide, and so do their melts', () => {
   }
 });
 
+test('a core is made of the fuel the dialog asks for', () => {
+  const p = plant(), rv = p.add('reactor-vessel'), core: Record<string, unknown> = {};
+  for (const o of componentDefinitions['core'].options) if (o.type !== 'calculated') core[o.name] = o.default;
+  const fuelled = (fields: Record<string, unknown>) => {
+    const done = p.manager.addCoreToContainer(rv, { ...core, ...fields });
+    assert(done.success, `core refused: ${done.error}`);
+    const built = p.build();
+    return { n: built.neutronics, fuel: built.thermalNodes.get(`${rv}-core-fuel`)! };
+  };
+  const uranium = fuelled({});
+  const mox = fuelled({ enrichmentPct: 0.25, plutoniumPct: 8 });
+  assertBetween(mox.n.delayedNeutronFraction / uranium.n.delayedNeutronFraction, 0.45, 0.65, 'delayed neutrons, MOX over uranium');
+  // 8% of 24% of it is Pu-240, at a million a second per kg
+  assertBetween(mox.n.spontaneousFissionSource! / uranium.n.spontaneousFissionSource!, 2000, 3000, 'its own neutrons, MOX over uranium');
+  const bred = fuelled({ enrichmentPct: 0, thoriumPct: 97, uranium233Pct: 3 });
+  assertBetween(bred.n.delayedNeutronFraction, 0.0025, 0.0035, 'delayed neutrons from U-233');
+  assertBetween(bred.fuel.mass / uranium.fuel.mass, 0.90, 0.93, 'mass of thorium oxide over uranium oxide');
+  // ...and uranium again leaves nothing of it behind
+  const again = fuelled({});
+  assert(again.n.delayedNeutronFraction === uranium.n.delayedNeutronFraction && again.fuel.mass === uranium.fuel.mass, 'a core put back to uranium is not what it was');
+  const refused = p.manager.addCoreToContainer(rv, { ...core, plutoniumPct: 60, thoriumPct: 50 });
+  assert(!refused.success && /110%/.test(refused.error!), `60% plutonium and 50% thorium: ${refused.error}`);
+});
+
+test('pebbles are filled with the fuel asked for', () => {
+  const tank = (fields: Record<string, unknown>) => {
+    const p = plant(), rv = p.add('reactor-vessel'), core: Record<string, unknown> = {};
+    for (const o of componentDefinitions['core'].options) if (o.type !== 'calculated') core[o.name] = o.default;
+    const done = p.manager.addCoreToContainer(rv, { ...core, fuelForm: 'pebbles', pebbleCount: 100000, ...fields });
+    assert(done.success, `core refused: ${done.error}`);
+    return p.build();
+  };
+  const metalLeft = tank({ fuelMaterial: 'metal', enrichmentPct: 10 }), oxide = tank({ enrichmentPct: 10 });
+  assert(metalLeft.neutronics.delayedNeutronFraction === oxide.neutronics.delayedNeutronFraction, 'kernels are oxide whatever the rods would have been');
+  const bred = tank({ enrichmentPct: 0, uranium233Pct: 8, thoriumPct: 92 });
+  assertBetween(bred.neutronics.delayedNeutronFraction, 0.0025, 0.0035, 'delayed neutrons from U-233 in pebbles');
+});
+
 test('a wall has the heat capacity and conductivity of the steel picked for it', () => {
   for (const [material, steel] of [['low-alloy-steel', 'carbon-steel'], ['stainless-304', 'stainless-steel'], ['alloy-800h', 'stainless-steel']] as const) {
     const p = plant();

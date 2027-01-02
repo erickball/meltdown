@@ -1043,6 +1043,8 @@ export interface ThermalConnection {
    */
   rodAxial?: {
     material: SolidMaterial;
+    /** kg/m3, where it is not the material's own (fuel, whose heavy metals vary) */
+    density?: number;
     /** Middle of one section to the middle of the next (m) */
     length: number;
     /** How long the lower section is and the upper, where they are not both that (m) */
@@ -1495,7 +1497,7 @@ export interface NeutronicsState {
   // source-driven level a real shut-down core sits at. See
   // operators/neutronics.ts for the physical basis of each term; the factory
   // sizes them from the core's fuel inventory at build time.
-  spontaneousFissionSource?: number; // n/s - U-238 spontaneous fission (always present)
+  spontaneousFissionSource?: number; // n/s - what the fresh fuel gives off by itself (always present)
   irradiatedFuelSource?: number;     // n/s - curium/photoneutrons at the pools' full-power
                                      //       equilibrium, scaled by the live inventory
   startupSourceRate?: number;        // n/s - installed startup source (0 = none)

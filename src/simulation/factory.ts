@@ -38,8 +38,9 @@ import {
   scaleComposition, totalMass as ncgTotalMass,
 } from './gas-properties';
 import { deriveNeutronics, deriveControlRodWorth, LatticeParams } from './lattice';
+import { fuelDensity, fuelMakeupOf, KERNEL_PACKING, ownNeutrons } from './fuel-makeup';
 import {
-  computeReactivityComponents, U238_SF_YIELD, IRRADIATED_FUEL_SOURCE_PER_KG_HM,
+  computeReactivityComponents, IRRADIATED_FUEL_SOURCE_PER_KG_HM,
   DEFAULT_STARTUP_SOURCE_RATE, normalizedNeutronSource, massWeightedTemp, coreCoolantAggregate,
 } from './operators/neutronics';
 import { CONCRETE_DENSITY } from './operators/mcci';
@@ -1296,7 +1297,7 @@ export function createSimulationFromPlant(plantStateIn: PlantState): SimulationS
         }
       }
 
-      if (!isPebbleBed && !grid.single) wireRodCells(id, grid, geo!, coreFuelMaterial(component), state, coreBottomElevation);
+      if (!isPebbleBed && !grid.single) wireRodCells(id, grid, geo!, coreFuelMaterial(component), fuelDensity(fuelMakeupOf(component as any)).total, state, coreBottomElevation);
 
       // Fission-product inventory for release modeling (equilibrium core:
       // ~700 mol noble gas, ~250 mol volatile CsI-class per GWt). Released
@@ -4199,9 +4200,10 @@ export function corePebbleGeometry(component: PlantComponent) {
   const heavyMetalPerPebble = (vessel.heavyMetalPerPebble ?? 7) / 1000; // kg
   const { diameter, activeHeight } = coreCylinder(component);
   const pebbleVolume = (Math.PI / 6) * Math.pow(pebbleDiameter, 3); // m³ each
-  // UO2 mass = HM * (270/238), used for UCO too (~2% lighter); TRISO kernel compound density ~10500 kg/m³
-  const fuelMassPerPebble = heavyMetalPerPebble * (270 / 238);
-  const kernelVolumePerPebble = fuelMassPerPebble / 10500;
+  // (the oxide's mass is used for UCO too, which is ~2% lighter)
+  const solid = fuelDensity(fuelMakeupOf({ ...vessel, fuelForm: 'pebbles' }));
+  const fuelMassPerPebble = heavyMetalPerPebble * solid.total / solid.heavyMetal;
+  const kernelVolumePerPebble = fuelMassPerPebble / (solid.total * KERNEL_PACKING);
   const graphiteMassPerPebble =
     Math.max(0, pebbleVolume - kernelVolumePerPebble) * 1750; // kg (matrix graphite)
   const bedSurfaceArea = pebbleCount * Math.PI * pebbleDiameter * pebbleDiameter; // m²
@@ -4309,11 +4311,11 @@ function createThermalNodesFromCore(
   // re-evaluated every step from there (specificHeatModel on the node,
   // rodConduction on the fuel-clad connection).
   const fuelMaterial = coreFuelMaterial(component);
-  const fuelDensity = SOLID_DENSITY[fuelMaterial];
   const fuelStartT = startsShutDown(vessel) ? vessel.fluid?.temperature ?? 620 : vessel.fuelTemperature || 900;
 
   const fuelMass =
-    Math.PI * geo.pelletRadius * geo.pelletRadius * geo.activeHeight * geo.rodCount * fuelDensity;
+    Math.PI * geo.pelletRadius * geo.pelletRadius * geo.activeHeight * geo.rodCount *
+    fuelDensity(fuelMakeupOf(component as any)).total;
 
   for (const cell of coreCells(grid)) {
   const f = cell.volumeFraction, where = grid.single ? '' : ` (level ${cell.level + 1}, ring ${cell.ring + 1})`;
@@ -4449,8 +4451,7 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     // graphite moderator.
     const pebbleGeo = isPebbleBed ? corePebbleGeometry(component) : null;
     latticeParams = {
-      enrichment: vessel.enrichment ?? (isPebbleBed ? 0.085 : 0.05),
-      fuelMaterial: vessel.fuelMaterial ?? 'UO2',
+      ...fuelMakeupOf(vessel),
       rodDiameter: isPebbleBed ? pebbleGeo!.pebbleDiameter : rodDiameterM,
       rodCount: isPebbleBed ? pebbleGeo!.pebbleCount : rodCount,
       coreDiameter,
@@ -4632,14 +4633,10 @@ function createNeutronicsFromCore(component: PlantComponent, state?: SimulationS
     (precursorDecayConstant * promptNeutronLifetime);
 
   // ---- Neutron source ----------------------------------------------------
-  // Heavy metal in the core, from the fuel node's mass and the fuel compound:
-  // UO2 is 238/270 uranium by mass, metal fuel is all uranium. Everything
-  // that is not U-235 is treated as U-238 (true to a fraction of a percent
-  // for fresh LEU - U-234/236 are trace).
-  const heavyMetalFraction = vessel.fuelMaterial === 'metal' ? 1 : 238 / 270;
-  const heavyMetalMass = (fuelNode?.mass ?? 0) * heavyMetalFraction; // kg
-  const u235Fraction = vessel.enrichment ?? (isPebbleBed ? 0.085 : 0.05);
-  const spontaneousFissionSource = heavyMetalMass * (1 - u235Fraction) * U238_SF_YIELD;
+  // Heavy metal in the core, from the fuel node's mass and the fuel compound
+  const makeup = fuelMakeupOf(vessel), solidFuel = fuelDensity(makeup);
+  const heavyMetalMass = (fuelNode?.mass ?? 0) * solidFuel.heavyMetal / solidFuel.total; // kg
+  const spontaneousFissionSource = heavyMetalMass * ownNeutrons(makeup);
   const irradiatedFuelSource = heavyMetalMass * IRRADIATED_FUEL_SOURCE_PER_KG_HM;
   const startupSourceRate = vessel.startupSourceNps ?? DEFAULT_STARTUP_SOURCE_RATE;
   if (!(startupSourceRate >= 0) || !isFinite(startupSourceRate)) {

@@ -26,6 +26,22 @@
 Control rods, boron and heavy water are atoms in the cell like anything else. So are
 delayed neutrons: their share and the generation time come out with k.
 
+## The fuel
+
+`fuel-makeup.ts` says what the fuel is made of. Each of these is its own choice, in any mixture:
+
+- **Uranium** at any enrichment, from what is left over (0.25%) to weapons grade (93%)
+- **Plutonium**, a share of the heavy metal, out of spent fuel (60% Pu-239) or for weapons (94%)
+- **U-233** and **thorium**, each a share of the heavy metal
+- **Oxide or metal**
+
+The rest of the plant follows from the same mixture: the fuel's density and mass, its delayed
+neutrons, and the neutrons it gives off by itself (fissions of its own, and alpha particles on
+oxygen), which for plutonium are thousands of times uranium's.
+
+Still uranium's, whatever the fuel is: heat capacity, conductivity and melting point, decay heat,
+and which fission products there are. U-234, Pu-238 and Am-241 are left out.
+
 ## How good it is
 
 `scripts/check-lattice-cell.ts` compares it with OpenMC on the same cells and the same

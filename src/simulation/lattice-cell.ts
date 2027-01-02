@@ -531,8 +531,9 @@ function shaded(p: Part, dancoff: Float64Array): Array<{ of: Nuclide; density: n
       return { x, flux: background.map((b, g) => facing[g][k].share * (b === Infinity ? 1 : b / (b + x.total[g]))) };
     });
     if (each.length === 1) return each[0].x;
+    // (with no end to the fuel nothing is as the second, and nothing may be left to clear the first)
     const [a, b] = each, mix = (u: Float64Array, v: Float64Array) =>
-      u.map((w, g) => (w * a.flux[g] + v[g] * b.flux[g]) / (a.flux[g] + b.flux[g]));
+      u.map((w, g) => b.flux[g] === 0 ? w : (w * a.flux[g] + v[g] * b.flux[g]) / (a.flux[g] + b.flux[g]));
     return {
       ...a.x, capture: mix(a.x.capture, b.x.capture), fission: mix(a.x.fission, b.x.fission),
       total: mix(a.x.total, b.x.total), shaded: mix(a.x.shaded, b.x.shaded),

@@ -2,6 +2,7 @@
 
 import { tripListPanel } from './trip-logic-editor';
 import { rodBankPanel, rodBankProblem } from './rod-bank-editor';
+import { fuelFromDialog, fuelProblem } from '../simulation/fuel-makeup';
 import { tripLogicProblem, type TripLogicConfig } from '../simulation/trip-logic';
 import { TRACE_MARGIN } from '../simulation/trace-heating';
 import { SEALING, leakFigures } from '../simulation/building-leakage';
@@ -14,7 +15,7 @@ import { estimateComponentCost, formatCost } from './cost-estimation';
 import {
   ALL_GAS_SPECIES, GAS_PROPERTIES, isAerosolSpecies, type GasSpecies,
 } from '../simulation/gas-properties';
-import { deriveControlRodWorth, type LatticeParams } from '../simulation/lattice';
+import { deriveControlRodWorth, latticeKeff, solveCore, type LatticeParams } from '../simulation/lattice';
 import { corePebbleGeometry } from '../simulation/factory';
 import { ratedSteamFlowFor } from '../simulation/turbine-expansion';
 import { ratedRemoval } from '../simulation/operators/recombiner';
@@ -81,10 +82,10 @@ function dialogLatticeParams(p: Record<string, any>): LatticeParams {
       pebbleDiameter: p.pebbleDiameter ?? 60,
       pebbleCount: p.pebbleCount ?? 400000,
       heavyMetalPerPebble: p.heavyMetalPerPebble ?? 7,
-      activeFuelHeight: height,
+      activeFuelHeight: height, fuelForm: 'pebbles', ...fuelFromDialog(p),
     } as any);
     return {
-      enrichment: (p.enrichmentPct ?? 8.5) / 100,
+      ...fuelFromDialog(p),
       fuelMaterial: 'UO2',
       rodDiameter: geo.pebbleDiameter,
       rodCount: geo.pebbleCount,
@@ -101,8 +102,7 @@ function dialogLatticeParams(p: Record<string, any>): LatticeParams {
   const coreArea = Math.PI * Math.pow(coreDiameter / 2, 2);
   const rodCount = Math.floor(coreArea / (pitch * pitch) * 0.9);
   return {
-    enrichment: (p.enrichmentPct ?? 5) / 100,
-    fuelMaterial: p.fuelMaterial || 'UO2',
+    ...fuelFromDialog(p),
     rodDiameter: (p.rodDiameter || 9.5) / 1000,
     rodCount,
     coreDiameter,
@@ -1117,7 +1117,7 @@ export const componentDefinitions: Record<string, {
         help: 'A randomly packed bed fills ~61% of the core volume with pebbles (see suggested count)' },
       { name: 'heavyMetalPerPebble', type: 'number', label: 'Heavy Metal per Pebble', default: 7, min: 1, max: 30, step: 0.5, unit: 'g',
         dependsOn: { field: 'fuelForm', value: 'pebbles' },
-        help: 'Uranium mass in the TRISO kernels of each pebble (~7 g is typical)' },
+        help: 'Mass of uranium, plutonium and thorium in the TRISO kernels of each pebble (~7 g is typical)' },
       { name: 'kernelMaterial', type: 'select', label: 'Kernel Material', default: 'UO2', options: [
         { value: 'UO2', label: 'UO₂ (oxide)' },
         { value: 'UCO', label: 'UCO (oxide + carbide)' },
@@ -1129,11 +1129,22 @@ export const componentDefinitions: Record<string, {
       { name: 'reflectorThickness', type: 'number', label: 'Reflector Thickness', default: 0.8, min: 0, max: 2, step: 0.1, unit: 'm',
         dependsOn: { field: 'fuelForm', value: 'pebbles' },
         help: 'Graphite reflector surrounding the core - buys back neutron leakage (small cores need it to go critical)' },
-      { name: 'enrichmentPct', type: 'number', label: 'Enrichment', default: 5, min: 0.7, max: 20, step: 0.1, unit: '% U-235', help: 'Fuel enrichment. Drives available excess reactivity and, with the lattice geometry, the reactivity feedback coefficients. 0.7% is natural uranium (will not go critical in a light-water lattice, but can in a graphite pile). Pebble beds typically use 8-15%.' },
+      { name: 'enrichmentPct', type: 'number', label: 'Enrichment', default: 5, min: 0, max: 100, step: 0.1, unit: '% U-235', help: 'How much of the uranium is U-235. Drives available excess reactivity and, with the lattice geometry, the reactivity feedback coefficients. 0.7% is natural uranium (will not go critical in a light-water lattice, but can in a graphite pile). Pebble beds typically use 8-15%. Research and naval reactors have run on 20-93%. What is left over from enriching is 0.2-0.3%, and is what plutonium is usually mixed into.' },
+      { name: 'plutoniumPct', type: 'number', label: 'Plutonium', default: 0, min: 0, max: 100, step: 0.5, unit: '% of fuel',
+        help: 'How much of the heavy metal is plutonium, by weight. 5-9% in depleted uranium is MOX for a water reactor, 15-30% is fuel for a fast reactor. Plutonium gives about a third as many delayed neutrons as U-235, so power answers the rods faster and prompt critical is nearer.' },
+      { name: 'plutoniumGrade', type: 'select', label: 'Plutonium Grade', default: 'reactor', options: [
+        { value: 'reactor', label: 'Reactor (60% Pu-239)' },
+        { value: 'weapons', label: 'Weapons (94% Pu-239)' },
+      ], dependsOn: { field: 'plutoniumPct', positive: true },
+        help: 'Reactor grade is what comes out of spent fuel: 60% Pu-239, 24% Pu-240, 10% Pu-241, 6% Pu-242. Weapons grade is 94% Pu-239 and 6% Pu-240. Pu-240 takes neutrons, and gives off about a million a second per kilogram by itself.' },
+      { name: 'uranium233Pct', type: 'number', label: 'U-233', default: 0, min: 0, max: 100, step: 0.5, unit: '% of fuel',
+        help: 'How much of the heavy metal is U-233, by weight. It is bred from thorium, and makes more neutrons for each slow one it takes than any other fuel. It gives less than half as many delayed neutrons as U-235.' },
+      { name: 'thoriumPct', type: 'number', label: 'Thorium', default: 0, min: 0, max: 100, step: 1, unit: '% of fuel',
+        help: 'How much of the heavy metal is thorium, by weight. It hardly fissions, and takes more slow neutrons than U-238 does, so it needs U-233, plutonium or highly enriched uranium with it. What is not plutonium, U-233 or thorium is uranium at the enrichment above. Fuel stays as built: no U-233 is bred as the plant runs.' },
       { name: 'fuelMaterial', type: 'select', label: 'Fuel Material', default: 'UO2', options: [
-        { value: 'UO2', label: 'UO₂ ceramic' },
-        { value: 'metal', label: 'U metal alloy' },
-      ], help: 'Ceramic UO₂ runs hot inside (strong Doppler); metal fuel conducts better and has a slightly harder spectrum.',
+        { value: 'UO2', label: 'Oxide ceramic' },
+        { value: 'metal', label: 'Metal' },
+      ], help: 'Whether the metals above are there as oxide (as UO₂ is) or as themselves. Oxide runs hot inside (strong Doppler); metal fuel conducts better and has a slightly harder spectrum.',
         dependsOn: { field: 'fuelForm', value: 'rods' } },
       { name: 'autoPoison', type: 'checkbox', label: 'Auto-size burnable poison', default: true,
         help: 'Burnable absorbers in the fuel hold down excess reactivity. Auto: sized so that fully inserting the control rods leaves ~1000 pcm shutdown margin at the initial plant conditions. Uncheck to set the poison worth yourself.' },
@@ -1185,6 +1196,27 @@ export const componentDefinitions: Record<string, {
           try {
             const worth = deriveControlRodWorth(dialogLatticeParams(p), p.controlRodBanks || 4);
             return `${Math.round(worth * 1e5).toLocaleString()} pcm`;
+          } catch {
+            return 'n/a';
+          }
+        }
+      },
+      { name: 'estCore', type: 'calculated', label: 'Est. k, rods out (hot)', default: 0,
+        help: 'Neutrons in one generation for each in the last, with no control rods, burnable poison or boron in. Above 1 the core can run; what is above 1 has to be held down by those. In hot water, or in helium for pebbles.',
+        calculate: (p) => {
+          try {
+            const lattice = dialogLatticeParams(p);
+            return latticeKeff(lattice, lattice.refFuelTemp, lattice.refModeratorDensity).toFixed(3);
+          } catch {
+            return 'n/a';
+          }
+        }
+      },
+      { name: 'estBeta', type: 'calculated', label: 'Delayed neutrons', default: 0,
+        help: 'Share of the neutrons that come seconds after the fission. Reactivity above this much is prompt critical, and power then runs away faster than anything can move. About 0.7% in a uranium core, 0.4% with MOX, 0.3% on U-233 or reactor plutonium alone, 0.2% on weapons plutonium.',
+        calculate: (p) => {
+          try {
+            return `${(solveCore(dialogLatticeParams(p), {}).beta * 100).toFixed(2)}%`;
           } catch {
             return 'n/a';
           }
@@ -2373,6 +2405,7 @@ export class ComponentDialog {
       calculatedOptions.forEach(option => {
         const calcGroup = document.createElement('div');
         calcGroup.style.cssText = 'margin-bottom: 12px;';
+        if (option.help) calcGroup.title = option.help;
 
         const calcLabel = document.createElement('div');
         calcLabel.style.cssText = 'color: #889; font-size: 10px; margin-bottom: 2px;';
@@ -3497,6 +3530,14 @@ export class ComponentDialog {
       }
     }
 
+    if (this.currentType === 'core') {
+      const wrong = fuelProblem(fuelFromDialog(properties));
+      if (wrong) {
+        this.showValidationError(wrong);
+        return;
+      }
+    }
+
     if (this.currentType === 'core' && properties.axialNodes * properties.radialRings > 1) {
       const wrong = Number.isInteger(properties.axialNodes) && Number.isInteger(properties.radialRings)
         ? rodBankProblem(properties.rodBanks, properties.radialRings) : 'Levels and rings have to be whole numbers';
@@ -4080,6 +4121,7 @@ export class ComponentDialog {
       calculatedOptions.forEach(option => {
         const calcGroup = document.createElement('div');
         calcGroup.style.cssText = 'margin-bottom: 12px;';
+        if (option.help) calcGroup.title = option.help;
 
         const calcLabel = document.createElement('div');
         calcLabel.style.cssText = 'color: #889; font-size: 10px; margin-bottom: 2px;';
@@ -4125,8 +4167,9 @@ export class ComponentDialog {
         });
       };
 
-      // Initial calculation
       updateCalculatedFields();
+      inputContainer.addEventListener('input', updateCalculatedFields);
+      inputContainer.addEventListener('change', updateCalculatedFields);
     }
 
     // Function to update price estimate

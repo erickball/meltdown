@@ -40,10 +40,10 @@ export const OXIDIZED_CLAD_EMISSIVITY = 0.8;
 export function rodAxialConductance(
   state: SimulationState, conn: ThermalConnection, lower: ThermalNode, upper: ThermalNode,
 ): number {
-  const { material, length, channel, sections = [length, length] } = conn.rodAxial!;
+  const { material, density = SOLID_DENSITY[material], length, channel, sections = [length, length] } = conn.rodAxial!;
   // Half the way in each section, at its own temperature and what is left of it
   const half = (n: ThermalNode, of: number): number =>
-    solidThermalConductivity(material, n.temperature) * n.mass / (SOLID_DENSITY[material] * of) / (of / 2);
+    solidThermalConductivity(material, n.temperature) * n.mass / (density * of) / (of / 2);
   const a = half(lower, sections[0]), b = half(upper, sections[1]);
   const solid = a > 0 && b > 0 ? 1 / (1 / a + 1 / b) : 0;
   if (!channel) return solid;
