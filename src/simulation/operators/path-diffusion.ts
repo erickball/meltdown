@@ -79,7 +79,8 @@
  * bound, not a hidden one.
  */
 
-import { coolantOf } from '../coolant';
+import { coolantOf, WATER } from '../coolant';
+import { crossing, STEAM_OFFSET } from '../crossing';
 import { SimulationState, FlowConnection, FlowNode } from '../types';
 import { RateOperator, StateRates, createZeroRates, FlowNodeRates } from '../rk45-solver';
 import {
@@ -286,8 +287,18 @@ export class PathDiffusionRateOperator implements RateOperator {
         if (!toRates.dNcg) toRates.dNcg = emptyGasComposition();
         moved = true;
       }
-      fromRates.dNcg![species] -= J;
-      toRates.dNcg![species] += J;
+      // (Steam over salt or metal is a gas; on the other side of a break into
+      // a room it is the room's water: crossing.ts)
+      if (species === 'H2O' && crossing(fromNode, toNode) !== 'none') {
+        for (const [node, rates, into] of [[fromNode, fromRates, -J], [toNode, toRates, J]] as const) {
+          if (coolantOf(node) !== WATER) { rates.dNcg![species] += into; continue; }
+          rates.dMass += into * GAS_PROPERTIES.H2O.molecularWeight;
+          rates.dEnergy += into * GAS_PROPERTIES.H2O.molecularWeight * STEAM_OFFSET;
+        }
+      } else {
+        fromRates.dNcg![species] -= J;
+        toRates.dNcg![species] += J;
+      }
       // Priced at its own donor's temperature, the same number on both ends
       dEnergy += J * GAS_PROPERTIES[species].cv * (J > 0 ? T_from : T_to);
     }

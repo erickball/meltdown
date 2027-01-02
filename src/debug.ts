@@ -50,7 +50,9 @@ import { basematErodedDepth } from './simulation/operators/mcci';
 import { coreShape } from './simulation/operators/rod-collapse';
 import { trisoFailedFraction } from './simulation/triso';
 import type { FlowNode } from './simulation/types';
-import { coolantOf, WATER } from './simulation/coolant';
+import { coolantById, coolantOf, WATER } from './simulation/coolant';
+import { M_H2O_KG_PER_MOL } from './simulation/gas-properties';
+import { spillState } from './simulation/operators/spill-bed';
 import { pressureAtEnd } from './simulation/operators/connection-hydraulics';
 import { terrainHeightAt } from './simulation/terrain';
 import {
@@ -835,7 +837,9 @@ export function updateDebugPanel(
       if (node.fluid.ncg) {
         for (const species of ALL_GAS_SPECIES) {
           const moles = node.fluid.ncg[species];
-          if (moles && moles > 0) {
+          if (species === 'H2O') {   // steam over salt or metal is water too
+            totalWaterMass += (moles ?? 0) * M_H2O_KG_PER_MOL;
+          } else if (moles && moles > 0) {
             ncgTotals[species] = (ncgTotals[species] || 0) + moles;
           }
         }
@@ -862,7 +866,14 @@ export function updateDebugPanel(
     html += `<br>`;
 
     for (const [name, kg] of Object.entries(otherLiquids)) {
-      html += `<span class="debug-label">${name}:</span> <span class="debug-value">${(kg / 1000).toFixed(2)} tons</span><br>`;
+      const lying = [...state.spills?.values() ?? []].filter(b => coolantById(b.coolant).name === name);
+      const spilled = lying.map(b => {
+        const { temperature, solid, area, depth } = spillState(state, b), room = state.flowNodes.get(b.nodeId)!;
+        return `<br>&nbsp;&nbsp;<span class="debug-danger" title="Run out of the plant and lying there. It gives its heat to the air and walls over it, not yet to the floor.">` +
+          `${(b.mass / 1000).toFixed(2)} tons ${room.isBoundary ? 'on the ground' : `on the floor of ${room.label ?? room.id}`}: ` +
+          `${(temperature - 273.15).toFixed(0)}°C${solid > 0.01 ? `, ${(solid * 100).toFixed(0)}% set` : ''}, ${area.toFixed(0)} m², ${(depth * 100).toFixed(1)} cm deep</span>`;
+      }).join('');
+      html += `<span class="debug-label">${name}:</span> <span class="debug-value">${(kg / 1000).toFixed(2)} tons</span>${spilled}<br>`;
     }
 
     // NCG breakdown

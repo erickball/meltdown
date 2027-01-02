@@ -816,6 +816,7 @@ export function transplantSimulationState(
   if (fresh.releaseLog) {
     fresh.releaseLog = saved.releaseLog ? cutReleaseLog(saved) : createReleaseLog(fresh, fresh.releaseLog.binLength);
   }
+  if (saved.spills) fresh.spills = new Map([...saved.spills].filter(([, bed]) => fresh.flowNodes.has(bed.nodeId)));
   if (saved.surfaceWater && fresh.surfaceWater) fresh.surfaceWater = saved.surfaceWater;
   carryScenarioProgress(fresh, saved);
   if (saved.liquidBasePressures) {

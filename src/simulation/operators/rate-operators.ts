@@ -39,6 +39,8 @@ import {
 import * as Water from '../water-properties';
 import { forcedNusselt } from '../plain-convection';
 import { coolantOf, liquidVolumeFraction, requireSameCoolant, requireWater } from '../coolant';
+import { crossing, requireBoils, STEAM_OFFSET } from '../crossing';
+import { bookSpill } from './spill-bed';
 import { solveMixtureState, nodeGasVolume, type MixtureState } from '../mixture-properties';
 import { simulationConfig } from '../types';
 import { GAP_TIME } from './rod-burst';
@@ -2827,20 +2829,33 @@ export class FlowRateOperator implements RateOperator {
     upRates.dMass -= waterFlow;
     upRates.dEnergy -= energyFlow;
 
-    downRates.dMass += waterFlow;
-    downRates.dEnergy += energyFlow;
+    const donor = state.flowNodes.get(upstreamId)!, receiver = state.flowNodes.get(downstreamId)!;
+    // Into a node of another liquid it goes on other books there (crossing.ts):
+    // `waterIn` and `waterEnergyIn` are what of it comes as the node's own
+    const meets = crossing(donor, receiver);
+    if (meets === 'refused' && waterFlow > 0) requireSameCoolant(donor, receiver, `Flow through '${conn.id}'`);
+    let waterIn = waterFlow, waterEnergyIn = energyFlow, steamIn = absMassFlow * steamShare;
+    if (meets === 'water-in' && waterFlow > 0) {
+      if (waterShare > steamShare) requireBoils(donor, receiver, `Flow through '${conn.id}'`);
+      (downRates.dNcg ??= emptyGasComposition()).H2O += waterFlow / GAS_PROPERTIES.H2O.molecularWeight;
+      waterIn = 0;
+      waterEnergyIn = energyFlow - waterFlow * STEAM_OFFSET;
+    } else if (meets === 'spill') {
+      if (waterFlow > 0) bookSpill(rates, donor, receiver, waterFlow, energyFlow);
+      waterIn = waterEnergyIn = steamIn = 0;
+    }
+    downRates.dMass += waterIn;
+    downRates.dEnergy += waterEnergyIn;
 
     // Where there are two regions, the one it leaves and the one it comes into
-    const donor = state.flowNodes.get(upstreamId)!, receiver = state.flowNodes.get(downstreamId)!;
-    if (waterFlow > 0) requireSameCoolant(donor, receiver, `Flow through '${conn.id}'`);
     const fromUpper = !donor.layers ? 0 : donor.layers.both
       ? upstreamNode === donor.layers.both.upper ? 1 : 0 : donor.layers.at.upper.V > 0 ? 1 : 0;
     const intoUpper = receiver.layers ? arrivesAbove(receiver, conn, !fromEnd) : 0;
-    const bookUpper = (what: Stuff): void => {
+    const bookUpper = (what: Stuff, into = what): void => {
       if (fromUpper > 0) addStuff(upperRates(upRates), what, -fromUpper);
-      if (intoUpper > 0) addStuff(upperRates(downRates), what, intoUpper);
+      if (intoUpper > 0) addStuff(upperRates(downRates), into, intoUpper);
     };
-    if (fromUpper > 0 || intoUpper > 0) bookUpper({ m: waterFlow, U: energyFlow });
+    if (fromUpper > 0 || intoUpper > 0) bookUpper({ m: waterFlow, U: energyFlow }, { m: waterIn, U: waterEnergyIn });
 
     // NCG portion: the rest of the mixture flow, distributed across
     // species by their share of the gas mass, transported with ENTHALPY
@@ -2868,8 +2883,10 @@ export class FlowRateOperator implements RateOperator {
         if (caught > 0 && isFissionProductClass(species)) {
           (upRates.dDeposited ??= emptyGasComposition())[species] += caught;
         }
-        downRates.dNcg[species] += molesTransferred - caught;
         totalMolesTransferred += molesTransferred;
+        // Steam over salt or metal, coming where steam is the room's water
+        if (species === 'H2O' && meets === 'spill') steamIn = molesTransferred * GAS_PROPERTIES.H2O.molecularWeight;
+        else downRates.dNcg[species] += molesTransferred - caught;
       }
 
       // Bill the gas at the temperature its energy is booked at - the mixture
@@ -2880,12 +2897,18 @@ export class FlowRateOperator implements RateOperator {
       // 1500 K, and a core of it lost 43 kW that nothing had put in.
       gasEnergyFlow = (gasFlow / gasMassInSpace) * mixtureEnergy(upNcg, TGas)
         + totalMolesTransferred * R_GAS * TGas;
+      const changed = meets === 'spill' ? steamIn : 0, gasEnergyIn = gasEnergyFlow + changed * STEAM_OFFSET;
       upRates.dEnergy -= gasEnergyFlow;
-      downRates.dEnergy += gasEnergyFlow;
+      downRates.dEnergy += gasEnergyIn;
+      if (changed > 0) {
+        downRates.dMass += changed;
+        waterIn += changed;
+        waterEnergyIn += changed * STEAM_OFFSET;
+      }
       if (fromUpper > 0 || intoUpper > 0) {
         const gas = emptyGasComposition();
         for (const species of ALL_GAS_SPECIES) gas[species] = gasFlow * upNcg[species] / gasMassInSpace;
-        bookUpper({ m: 0, U: gasEnergyFlow, gas });
+        bookUpper({ m: 0, U: gasEnergyFlow, gas }, changed > 0 ? { m: changed, U: gasEnergyIn, gas: { ...gas, H2O: 0 } } : undefined);
       }
 
       // Gas crossing into a boundary node (atmosphere) leaves the modeled
@@ -2896,6 +2919,7 @@ export class FlowRateOperator implements RateOperator {
           rates.environmentalRelease = emptyGasComposition();
         }
         for (const species of ALL_GAS_SPECIES) {
+          if (species === 'H2O') continue;   // booked as water, below
           rates.environmentalRelease[species] +=
             (gasFlow * (upNcg[species] ?? 0)) / gasMassInSpace * (isAerosolSpecies(species) ? 1 - filtered : 1);
         }
@@ -2910,19 +2934,21 @@ export class FlowRateOperator implements RateOperator {
     // internalEnergy, which is what the energy total sums.
     if (downstreamIsBoundary) {
       const rel = atmosphereReleaseRates(rates);
-      const steamFlow = absMassFlow * steamShare;
-      rel.totalMass += waterFlow;
+      // (Salt and metal do not leave: they lie on the ground, on a bed)
+      const steamFlow = steamIn;
+      rel.totalMass += waterIn;
       rel.steamMass += steamFlow;
-      rel.liquidMass += waterFlow - steamFlow;
-      rel.totalEnergy += energyFlow + gasEnergyFlow;
+      rel.liquidMass += waterIn - steamFlow;
+      rel.totalEnergy += waterEnergyIn + gasEnergyFlow;
       if (state.releaseLog) {
         // Steam and gas leave together, at the temperature of the space they left
         const gasShare = gasFlow > 0 && gasMassInSpace > 0 && upNcg ? gasFlow / gasMassInSpace : 0;
         const T = gasShare > 0 ? TGas : upstreamNode.fluid.temperature;
-        const moles = (gasShare > 0 ? gasShare * totalMoles(upNcg!) : 0) + steamFlow / coolantOf(upstreamNode).molarMass;
+        const moles = (gasShare > 0 ? gasShare * totalMoles(upNcg!) : 0)
+          + (meets === 'spill' ? 0 : steamFlow / coolantOf(upstreamNode).molarMass);
         bookRelease(rates.releaseBooks ??= new Map(), conn.id, [
           gasShare * (upNcg?.Xe ?? 0), gasShare * fpClassMoles(upNcg) * (1 - filtered),
-          gasShare > 0 ? gasFlow : 0, steamFlow, waterFlow - steamFlow, moles * T,
+          gasShare > 0 ? gasFlow : 0, steamFlow, waterIn - steamFlow, moles * T,
         ]);
       }
     }

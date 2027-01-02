@@ -21,6 +21,7 @@ import { ExchangerProfileOperator } from './sectioned-exchanger';
 import { OtsgLedgerCheckOperator, OtsgPartitionConstraintOperator, OtsgRateOperator } from './otsg-operator';
 import { PathDiffusionRateOperator } from './path-diffusion';
 import { PebbleSpillRateOperator } from './pebble-spill';
+import { SpillBedRateOperator } from './spill-bed';
 import {
   ChokedFlowDisplayOperator, CladdingOxidationRateOperator, ConductionRateOperator,
   ConvectionRateOperator, FissionProductReleaseOperator, FlowDynamicsConstraintOperator,
@@ -59,6 +60,7 @@ export function addStandardOperators(solver: RK45Solver): void {
   solver.addRateOperator(new CoriumRelocationRateOperator()); // molten fuel/clad slumps to the lower head
   solver.addRateOperator(new McciRateOperator()); // ex-vessel corium attacks the concrete basemat
   solver.addRateOperator(new PebbleSpillRateOperator()); // pebbles drain out of a broken bed onto a heap
+  solver.addRateOperator(new SpillBedRateOperator()); // salt or metal on the floor cools
   solver.addRateOperator(new FuelPoolSpreadingRateOperator()); // spilled liquid fuel creeps over its floor
   solver.addRateOperator(new DiffusionFlameRateOperator()); // a fuel pool burning as a diffusion flame
   solver.addRateOperator(new FissionProductReleaseOperator()); // Overheated fuel releases Xe/CsI

@@ -188,7 +188,7 @@ import {
   mixtureThermalConductivity, mixtureViscosity, mixtureCp, totalMoles,
   averageMolecularWeight, diffusivityInMixture,
 } from '../gas-properties';
-import { nodeVaporDensity } from './connection-hydraulics';
+import { nodeLiquidDensity, nodeVaporDensity } from './connection-hydraulics';
 import { burnFrontDecayLength } from './graphite-oxidation';
 
 /** Re-exported so existing importers keep working; the single definition
@@ -538,6 +538,29 @@ export interface PebbleSpillFlow {
 }
 
 /**
+ * How much of the weight of the pebbles standing from `from` up, `above` m of
+ * them, is left once the liquid among them has borne its part: 1 in gas, and
+ * nothing or less where they float.
+ *
+ * Graphite is lighter than FLiBe or lead, so a bed in either packs upwards
+ * against its roof, and as the vessel drains it comes down with the level.
+ * Nothing falls through a hole under it until so little liquid is left that
+ * the bed stands on the floor. (Water bears half the weight and floats none.)
+ * With Beverloo's law going as the root of gravity, the flow goes as the root
+ * of this. Pebbles that the liquid sweeps out with it on its way through the
+ * hole are not modelled.
+ */
+function sinkingShare(state: SimulationState, bed: PebbleBed, from: number, above: number): number {
+  const core = state.flowNodes.get(bed.boundaryNodeIds[0]);
+  if (!core) throw new Error(`[PebbleSpill] bed of '${bed.coreId}': its coolant node '${bed.boundaryNodeIds[0]}' is missing`);
+  if (core.fluid.phase === 'vapor') return 1;
+  const level = core.fluid.phase === 'liquid' ? Infinity : core.elevation + nodeLiquidLevel(core);
+  const under = Math.min(above, Math.max(0, level - from));
+  const pebble = bed.bulkDensity / (1 - PEBBLE_BED_VOID_FRACTION);
+  return 1 - nodeLiquidDensity(core) / pebble * under / above;
+}
+
+/**
  * Every pebble discharge in the plant right now (see PebbleSpillFlow). Pure:
  * it reads the state and computes, so a view can call it per frame.
  */
@@ -567,7 +590,9 @@ export function pebbleSpillFlows(state: SimulationState): PebbleSpillFlow[] {
       if (k > 0 && holeElevation > bed.bedBottomElevation) continue;
       const above = bedTop - Math.max(holeElevation, bed.bedBottomElevation);
       if (!(above > 0)) continue;
-      const movable = pebbleMass * above / (bedTop - bed.bedBottomElevation);
+      const sinking = sinkingShare(state, bed, bedTop - above, above);
+      if (!(sinking > 0)) continue;
+      const movable = pebbleMass * above / (bedTop - bed.bedBottomElevation) * sinking;
 
       let orifice = Math.sqrt(4 * conn.flowArea / Math.PI);
       if (bed.chuteNodeIds.includes(bs.nodeId)) {
@@ -576,7 +601,7 @@ export function pebbleSpillFlows(state: SimulationState): PebbleSpillFlow[] {
         // A pipe torn open wider than its bore still feeds the hole through the bore
         orifice = Math.min(orifice, chute.hydraulicDiameter);
       }
-      const W0 = beverlooMassFlow(bed.bulkDensity, orifice, bed.pebbleDiameter);
+      const W0 = beverlooMassFlow(bed.bulkDensity, orifice, bed.pebbleDiameter) * Math.sqrt(sinking);
       if (!(W0 > 0)) continue;
       const flowingZone = bed.bulkDensity * orifice * orifice * orifice;
 
@@ -656,7 +681,7 @@ export function getPebbleHeapDiagnostics():
  * participating - that is not modelled, and it would reduce the direct
  * surface-to-wall exchange. Named here rather than hidden.
  */
-function radiationSink(
+export function radiationSink(
   region: FlowNode, state: SimulationState,
 ): { temperature: number; nodes: Array<{ node: ThermalNode; share: number }> } {
   let area = 0;
@@ -828,7 +853,7 @@ function heapDraught(h: {
  * the operator and by heapOxidantReachFraction, so the geometry and the
  * draught are worked out the same way in both.
  */
-function heapOf(node: ThermalNode, state: SimulationState): {
+export function heapOf(node: ThermalNode, state: SimulationState): {
   bed: NonNullable<ThermalNode['pebbleBed']>;
   region: FlowNode;
   matrix: ThermalNode[];

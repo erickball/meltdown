@@ -293,6 +293,7 @@ const GAS_DISPLAY_NAMES: Record<GasSpecies, string> = {
   AeroN: 'Aerosol particles (count)',
   FuelVapor: 'Fuel vapour (CH₂)',
   HCl: 'Hydrogen chloride (HCl)',
+  H2O: 'Steam (H₂O), over salt or metal',
 };
 
 export interface ComponentOption {
@@ -3128,8 +3129,8 @@ export class ComponentDialog {
 
     for (const species of ALL_GAS_SPECIES) {
       // The fission product classes and their count are transport products,
-      // not fill gases
-      if (isAerosolSpecies(species)) continue;
+      // not fill gases; what fires make is neither, and steam is the water's own
+      if (isAerosolSpecies(species) || species === 'FuelVapor' || species === 'HCl' || species === 'H2O') continue;
       const row = document.createElement('div');
       row.style.cssText = 'display: flex; align-items: center; margin-bottom: 6px;';
 

@@ -128,7 +128,8 @@ test('water by another name does the same to the last bit, and keeps its name', 
 test('two liquids do not meet', () => {
   const s = loop();
   rename(s.state, id => id !== 'sink');
-  stops(() => run(s, 5, 0.05), /brings together .*twin/, 'twin into water');
+  s.state.flowNodes.get('sink')!.fluid.coolant = 'nitrate';
+  stops(() => run(s, 5, 0.05), /brings together .*twin/, 'twin into nitrate');
 });
 
 test('a core, a turbine and a boiler tube take nothing but water', () => {

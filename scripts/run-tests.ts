@@ -36,6 +36,8 @@ interface TestDef { file: string; fast: boolean }
 // Of the others only test-pump-line (19 s) takes over 10 s, and most take
 // about 1. When a change is in one of those areas, run the fast set plus that test by name (e.g. `--fast` then `relief-timing`).
 //
+// (test-leaks, on its own, 90 s.)
+//
 // The tests are started in this order, long ones first, and the first two set
 // the wall time of a full run.
 //
@@ -45,6 +47,7 @@ interface TestDef { file: string; fast: boolean }
 const TESTS: TestDef[] = [
   { file: 'scripts/test-plant-scenarios.ts', fast: false },
   { file: 'scripts/check-spill-to-fire.ts', fast: false },
+  { file: 'scripts/test-leaks.ts', fast: false },
   { file: 'src/simulation/test-suite.ts', fast: true },
   { file: 'scripts/check-lattice-cell.ts', fast: true },
   { file: 'scripts/test-hx-geometry.ts', fast: true },

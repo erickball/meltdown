@@ -6,6 +6,8 @@
 
 // Core types
 export * from './types';
+export { coolantById, coolantOf } from './coolant';
+export { spillState, type SpillState } from './operators/spill-bed';
 
 // Solver (Euler)
 export {

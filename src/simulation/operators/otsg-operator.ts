@@ -806,6 +806,8 @@ export function otsgWallPin(
  * in - the two estimates of the same through-flow, which differ only by the
  * gas the shell is storing or giving up - and each inflow enters at ITS
  * donor's temperature. Parallel bundles each take `share` of every stream.
+ * `stored` is the share of what leaves a shell of salt or metal that it is
+ * giving up of its own, over what comes in.
  *
  * A shell whose nozzles are all at one elevation gives no axis to read, and
  * falls back to the arrangement a once-through boiler is built for: gas in at
@@ -813,9 +815,9 @@ export function otsgWallPin(
  */
 export function otsgGasStreams(
   state: SimulationState, shell: FlowNode, nZones: number, share: number,
-): { up: number[]; sources: ZoneSource[]; lo: number; hi: number } {
+): { up: number[]; sources: ZoneSource[]; lo: number; hi: number; stored: number } {
   const streams = nodeStreams(state, shell.id);
-  const height = shell.height ?? Math.cbrt(shell.volume);
+  const height = shell.height ?? Math.cbrt(shell.volume), liquid = isLiquidShell(shell);
   let lo = Infinity, hi = -Infinity;
   const elevOf = (st: NodeStream) =>
     (st.isTo ? st.conn.toElevation : st.conn.fromElevation) ?? height / 2;
@@ -826,9 +828,10 @@ export function otsgGasStreams(
   }
   const into = new Array<number>(nZones).fill(0);
   const sources: ZoneSource[] = [];
-  let total = 0;
+  let total = 0, entering = 0, leaving = 0;
   for (const st of streams) {
     if (st.w === 0) continue;
+    if (st.w > 0) entering += st.w; else leaving -= st.w;
     const zone = nozzleZone(hi > lo ? (elevOf(st) - lo) / (hi - lo) : undefined, st.w, 1, nZones);
     const W = st.w * share;
     into[zone] += W;
@@ -840,8 +843,15 @@ export function otsgGasStreams(
   for (let k = 1; k < nZones; k++) {
     below += into[k - 1];
     up[k] = 0.5 * (below - (total - below));
+    // A shell of salt can run empty, tons a second out and nothing in. What it
+    // gives up of its own passes no tubes on the way: only what both ends
+    // agree on does.
+    if (liquid) {
+      const above = below - total;
+      up[k] = below * above > 0 ? Math.sign(below) * Math.min(Math.abs(below), Math.abs(above)) : 0;
+    }
   }
-  return { up, sources, lo, hi };
+  return { up, sources, lo, hi, stored: liquid && leaving > entering ? 1 - entering / leaving : 0 };
 }
 
 /** The temperature a stream flowing INTO `shell` arrives at: its donor's, at
@@ -922,7 +932,7 @@ export function otsgGasMarch(
   // One film per zone: the forced part is the same everywhere, the buoyant
   // part is driven by that zone's own metal-to-gas temperature difference.
   const throughput = otsgShellThroughput(shell, state);
-  const { up, sources, lo, hi } = otsgGasStreams(state, shell, N, share);
+  const { up, sources, lo, hi, stored } = otsgGasStreams(state, shell, N, share);
   const hA = zoneTemps.map((TZone, k) =>
     shellFilmAt(shell, throughput, TZone, lo + (hi - lo) * k / N, lo + (hi - lo) * (k + 1) / N) * heatArea / N);
   const cp = shellHeatPerDegree(shell);
@@ -950,7 +960,9 @@ export function otsgGasMarch(
   const TTarget = liquid ? sum / N : N / invSum;
   const gasQ = new Array<number>(N);
   for (let k = 0; k < N; k++) gasQ[k] = -march.Q[k] - hA[k] * (TTarget - TBulk);
-  return { gasQ, TDraw: march.TOut, TTarget, lo, hi };
+  // What leaves is the stream, and as much of the shell's own as it is losing
+  const TDraw = stored > 0 ? march.TOut.map(T => T + stored * (TBulk - T)) : march.TOut;
+  return { gasQ, TDraw, TTarget, lo, hi };
 }
 
 /** Heat the shell gas gives each metal zone of one bundle (W, positive = gas
