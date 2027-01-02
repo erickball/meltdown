@@ -7,6 +7,13 @@
  * particles, dissolving in the lung at the rate the element is taken to -
  * fast for the halogens and alkali metals, ICRP's default for the rest. See
  * scripts/build-dose-data.py.
+ *
+ * dose-data.json also carries fatalPerBq, FGR 13's own lifetime cancer risk
+ * per becquerel inhaled, averaged over everyone who breathes a plume. Nothing
+ * here uses it: it is the independent check on the adult-dose-times-risk-
+ * per-sievert road this model and MACCS take, and what it says is that the two
+ * agree to better than 1.4 either way outside the actinides and the
+ * short-lived iodines (scripts/test-consequences.ts has the numbers).
  */
 import data from './dose-data.json';
 import { meanWhileDecaying, nuclideIndex, NUCLIDES, type Activities } from './decay';
